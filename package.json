@@ -13,6 +13,6 @@
         "node": ">=20.9.0"
     },
     "dependencies": {
-        "ua-parser-js": "^2.0.10"
+        "next": "^16.4.6"
     }
 }
