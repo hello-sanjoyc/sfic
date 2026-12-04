@@ -19,6 +19,7 @@ import { AUTH_STORAGE_KEY } from "@/components/auth";
 import { apiClient } from "@/lib/api-client";
 import { appConfig } from "@/lib/app-config";
 import { endpoints } from "@/lib/endpoints";
+import { juryRecommendationLabel } from "@/lib/jury-recommendation";
 
 type LocalizedText = {
   bn?: string | null;
@@ -533,7 +534,7 @@ export function AdminApplicationDetailsPage({
                   />
                   <Field
                     label="Jury Recommendation"
-                    value={application.evaluation.recommendation}
+                    value={juryRecommendationLabel(application.evaluation.recommendation)}
                   />
                 </>
               )}

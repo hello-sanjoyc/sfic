@@ -14,6 +14,7 @@ import { AUTH_STORAGE_KEY } from "@/components/auth";
 import { AdminShell } from "@/components/admin/common/admin-shell";
 import { apiClient } from "@/lib/api-client";
 import { endpoints } from "@/lib/endpoints";
+import { juryRecommendationLabel } from "@/lib/jury-recommendation";
 
 type RankPair = { category: number; combined: number };
 
@@ -307,7 +308,7 @@ export function AdminRankingsPage() {
                     <td className="px-4 py-3 text-slate-600">{item.district ?? "-"}</td>
                     <td className="px-4 py-3 text-slate-600">{item.category ?? "-"}</td>
                     <td className="px-4 py-3 font-black text-[#0b1f3a]">{item.totalScore.toFixed(2)} / 100</td>
-                    <td className="px-4 py-3 text-slate-600">{item.recommendation ?? "-"}</td>
+                    <td className="px-4 py-3 text-slate-600">{juryRecommendationLabel(item.recommendation) || "-"}</td>
                     <RankCell category={category} rank={item.districtRank} />
                     <RankCell category={category} rank={item.stateRank} />
                     <RankCell category={category} rank={item.regionRank} />

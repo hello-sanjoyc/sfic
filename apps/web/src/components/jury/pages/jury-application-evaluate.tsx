@@ -20,6 +20,7 @@ import {
 import { ApiRequestError, apiClient } from "@/lib/api-client";
 import { appConfig } from "@/lib/app-config";
 import { endpoints } from "@/lib/endpoints";
+import { juryRecommendationLabel } from "@/lib/jury-recommendation";
 
 type LocalizedText = {
     bn?: string | null;
@@ -75,8 +76,8 @@ type ApplicationDetails = {
 const MAX_SCORE = 10;
 
 const zoneMessages = {
-    green: "Green Zone: Recommended for direct advancement to be presented at the District Conclave.",
-    red: "Red Zone: Rejected from further review cycles.",
+    green: "Green Zone: Qualified for next round, to be presented at the District Conclave.",
+    red: "Red Zone: Not qualified for further review cycles.",
     yellow: "Yellow Zone: Retained for further decision.",
 } as const;
 
@@ -920,7 +921,7 @@ export function JuryApplicationEvaluatePage({
                                             type="radio"
                                             value={option}
                                         />
-                                        {option}
+                                        {juryRecommendationLabel(option)}
                                     </label>
                                 ))}
                             </div>
@@ -931,12 +932,12 @@ export function JuryApplicationEvaluatePage({
                             )}
                             {!isReadOnly && band === "red" && (
                                 <p className="text-xs font-semibold text-[#fbc878]">
-                                    A total below 50 is recorded as Reject.
+                                    A total below 50 is recorded as Not qualified.
                                 </p>
                             )}
                             {!isReadOnly && (band === "green" || band === "yellow") && (
                                 <p className="text-xs font-semibold text-[#fbc878]">
-                                    Reject is not available for a total of 50 or above.
+                                    Not qualified is not available for a total of 50 or above.
                                 </p>
                             )}
                         </fieldset>
@@ -1006,7 +1007,7 @@ export function JuryApplicationEvaluatePage({
                                         Recommendation
                                     </dt>
                                     <dd className="font-black text-[#0b1f3a]">
-                                        {recommendation}
+                                        {juryRecommendationLabel(recommendation)}
                                     </dd>
                                 </div>
                             </dl>

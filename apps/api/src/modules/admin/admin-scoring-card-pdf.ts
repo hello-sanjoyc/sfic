@@ -677,7 +677,13 @@ class ScoringCardBuilder {
         const recW = colScore + colObtained;
         this.rect(recX, tsY, recW, totalRowH, orange);
         this.setFill(white);
-        const rec = data.recommendation ?? "-";
+        const rec = data.recommendation === "Recommend"
+            ? "Qualified for next round"
+            : data.recommendation === "Reject"
+              ? "Not qualified"
+              : data.recommendation === "Review"
+                ? "Under review"
+                : data.recommendation ?? "-";
         const recSmallLabel = "Jury Recommendation:";
         const recSmallW = this.estimateWidth(recSmallLabel, 7);
         this.text(

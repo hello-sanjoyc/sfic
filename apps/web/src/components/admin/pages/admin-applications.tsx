@@ -18,6 +18,7 @@ import { AUTH_STORAGE_KEY } from "@/components/auth";
 import { apiClient } from "@/lib/api-client";
 import { appConfig } from "@/lib/app-config";
 import { endpoints } from "@/lib/endpoints";
+import { juryRecommendationLabel } from "@/lib/jury-recommendation";
 
 type ApplicationStatus =
   | "Draft"
@@ -399,7 +400,7 @@ export function AdminApplicationsPage() {
                   <td className="px-4 py-3">
                     {application.recommendation ? (
                       <span className={`rounded-full px-3 py-1 text-xs font-bold ${recommendationClasses(application.recommendation)}`}>
-                        {application.recommendation}
+                        {juryRecommendationLabel(application.recommendation)}
                       </span>
                     ) : (
                       <span className="text-slate-400">-</span>
@@ -477,7 +478,7 @@ export function AdminApplicationsPage() {
                   <div className="min-w-0"><dt className="text-xs font-bold text-slate-500">Score</dt><dd className="break-words font-black text-[#0b1f3a]">{application.totalScore.toFixed(2)} / 100</dd></div>
                 )}
                 {application.recommendation && (
-                  <div className="min-w-0"><dt className="text-xs font-bold text-slate-500">Recommendation</dt><dd className="break-words text-slate-700">{application.recommendation}</dd></div>
+                  <div className="min-w-0"><dt className="text-xs font-bold text-slate-500">Recommendation</dt><dd className="break-words text-slate-700">{juryRecommendationLabel(application.recommendation)}</dd></div>
                 )}
               </dl>
               <Link aria-label="View application" className="inline-flex min-h-10 items-center self-start text-blue-600 hover:text-blue-700" href={`/admin/applications/${application.id}`}>

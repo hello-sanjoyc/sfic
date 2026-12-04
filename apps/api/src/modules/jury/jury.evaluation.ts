@@ -539,7 +539,7 @@ function validateDraft(body: SaveBody | undefined) {
         recommendation !== null &&
         !(RECOMMENDATIONS as readonly string[]).includes(recommendation)
     ) {
-        return { error: "Choose Recommend, Reject or Review." };
+        return { error: "Choose Qualified for next round, Not qualified or Under review." };
     }
 
     return { comments, recommendation, scores };
@@ -564,7 +564,7 @@ function applyRecommendationRule(draft: Draft): { draft: Draft } | { error: stri
 
     if (draft.recommendation === "Reject") {
         return {
-            error: "Reject is not allowed when the total score is 50 or above.",
+            error: "Not qualified is not allowed when the total score is 50 or above.",
         };
     }
 

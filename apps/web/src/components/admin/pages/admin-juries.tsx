@@ -25,9 +25,9 @@ const countColumns: Array<{ key: "evaluatedCount" | "onEvaluationCount" | "recom
   { key: "viewedCount", label: "Viewed" },
   { key: "onEvaluationCount", label: "On Evaluation" },
   { key: "evaluatedCount", label: "Evaluated" },
-  { key: "recommendedCount", label: "Recommended" },
-  { key: "reviewedCount", label: "Reviewed" },
-  { key: "rejectedCount", label: "Rejected" },
+  { key: "recommendedCount", label: "Qualified for next round" },
+  { key: "reviewedCount", label: "Under review" },
+  { key: "rejectedCount", label: "Not qualified" },
 ];
 
 const categoryOptions = ["Agriculture & Rural Development", "Clean Energy", "Education", "Healthcare", "Urban Innovation", "Water & Sanitation"];

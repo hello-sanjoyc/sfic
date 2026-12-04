@@ -1174,9 +1174,9 @@ export function AdminDashboardPage() {
                                                     { col: "viewed", label: "Viewed", center: true },
                                                     { col: "onEvaluation", label: "On Evaluation", center: true },
                                                     { col: "evaluated", label: "Evaluated", center: true },
-                                                    { col: "recommended", label: "Recommended", center: true },
-                                                    { col: "reviewed", label: "Reviewed", center: true },
-                                                    { col: "rejected", label: "Rejected", center: true },
+                                                    { col: "recommended", label: "Qualified for next round", center: true },
+                                                    { col: "reviewed", label: "Under review", center: true },
+                                                    { col: "rejected", label: "Not qualified", center: true },
                                                 ] as const
                                             ).map(({ col, label, center }) => (
                                                 <th key={col} className={`px-5 py-4${center ? " text-center" : ""}`}>
@@ -1588,9 +1588,9 @@ export function AdminDashboardPage() {
                                         { label: "Viewed", value: juryModal.data.viewed },
                                         { label: "On Evaluation", value: juryModal.data.onEvaluation },
                                         { label: "Evaluated", value: juryModal.data.evaluated },
-                                        { label: "Recommended", value: juryModal.data.recommended },
-                                        { label: "Reviewed", value: juryModal.data.reviewed },
-                                        { label: "Rejected", value: juryModal.data.rejected },
+                                        { label: "Qualified for next round", value: juryModal.data.recommended },
+                                        { label: "Under review", value: juryModal.data.reviewed },
+                                        { label: "Not qualified", value: juryModal.data.rejected },
                                     ].map(({ label, value }) => (
                                         <div
                                             key={label}
