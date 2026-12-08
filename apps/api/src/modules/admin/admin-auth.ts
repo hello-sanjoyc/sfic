@@ -50,7 +50,7 @@ function routeModule(request: FastifyRequest): AdminAccessModule | null {
     if (path.includes("/users")) return "users";
     if (path.includes("/email-notifications")) return "emailNotifications";
     if (path.includes("/settings/user-roles")) return "users";
-    if (path.includes("/applications")) return "applications";
+    if (path.includes("/applications") || path.includes("/conclave/")) return "applications";
     if (path.includes("/settings")) return "settings";
 
     return null;
@@ -102,6 +102,13 @@ function isRegionAdmin(row: Pick<AdminSessionRow, "role" | "scope">) {
     );
 }
 
+function canEditRegionConclaveSettings(row: AdminSessionRow, request: FastifyRequest) {
+    const role = normalizeAdminRole(row.role);
+    const path = new URL(request.url, "http://localhost").pathname;
+    return (role === "ADMIN_REGION" || role === "REGION_ADMIN") &&
+        path === "/api/v1/conclave/regions/EASTERN_REGION/settings";
+}
+
 function effectiveAccessValue(row: AdminSessionRow, module: AdminAccessModule) {
     if (
         isRegionAdmin(row) &&
@@ -132,6 +139,7 @@ function hasModuleAccess(
     request: FastifyRequest,
 ) {
     if (row.role === "SUPERADMIN") return true;
+    if (canEditRegionConclaveSettings(row, request)) return true;
     if (isPageViewAnalyticsRoute(request) && isRegionAdmin(row)) return true;
     if (!module) return false;
 
@@ -148,8 +156,10 @@ function hasModuleAccess(
 function hasWriteAccess(
     row: AdminSessionRow,
     module: AdminAccessModule | null,
+    request: FastifyRequest,
 ) {
     if (row.role === "SUPERADMIN") return true;
+    if (canEditRegionConclaveSettings(row, request)) return true;
     if (!module) return false;
 
     return normalizedAccessLevel(accessValueForModule(row, module)) === "full";
@@ -243,7 +253,7 @@ export async function authenticateAdmin(
 
     if (
         !hasModuleAccess(row, module, request) ||
-        (isWriteRequest(request) && !hasWriteAccess(row, module)) ||
+        (isWriteRequest(request) && !hasWriteAccess(row, module, request)) ||
         !hasRequiredLocation(row)
     ) {
         return sendError(request, reply, {

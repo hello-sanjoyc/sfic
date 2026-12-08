@@ -3,6 +3,7 @@
 import {
   Award,
   ClipboardList,
+  MapPinned,
   History,
   LineChart,
   Home,
@@ -11,7 +12,6 @@ import {
   Menu,
   Settings,
   ShieldCheck,
-  Trophy,
   Users,
   X,
 } from "lucide-react";
@@ -20,6 +20,8 @@ import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import { useEffect, useState } from "react";
 import { AUTH_STORAGE_KEY } from "@/components/auth";
+import { apiClient } from "@/lib/api-client";
+import { endpoints } from "@/lib/endpoints";
 
 type AdminSession = {
   actor?: string;
@@ -52,7 +54,9 @@ const defaultAdmin = {
 const navItems = [
   ["Dashboards", Home, "/admin/dashboard"],
   ["Applications", ClipboardList, "/admin/applications"],
-  ["Rankings", Trophy, "/admin/rankings"],
+  ["District Conclave", MapPinned, "/admin/district-conclave"],
+  ["State Conclave", MapPinned, "/admin/state-conclave"],
+  ["Region Conclave", MapPinned, "/admin/region-conclave"],
   ["Juries", Award, "/admin/juries"],
   ["Users", Users, "/admin/users"],
   ["Email Notification", Mail, "/admin/email-notifications"],
@@ -173,6 +177,7 @@ export function AdminShell({
   const [admin, setAdmin] = useState(defaultAdmin);
   const [isSessionChecked, setIsSessionChecked] = useState(false);
   const [isNavOpen, setIsNavOpen] = useState(false);
+  const [hasEligibleStateConclave, setHasEligibleStateConclave] = useState<boolean | null>(null);
 
   useEffect(() => {
     const session = parseSession(localStorage.getItem(AUTH_STORAGE_KEY));
@@ -229,11 +234,44 @@ export function AdminShell({
     setIsNavOpen(false);
   }, [pathname]);
 
+  useEffect(() => {
+    if (!isSessionChecked) return;
+    const role = normalizeAdminRole(admin.role);
+    if (!["SUPERADMIN", "ADMIN_REGION", "REGION_ADMIN", "ADMIN_STATE", "STATE_ADMIN"].includes(role)) {
+      setHasEligibleStateConclave(null);
+      return;
+    }
+
+    let active = true;
+    setHasEligibleStateConclave(null);
+    void apiClient.get<{ states: Array<{ id: number; name: string }> }>(endpoints.conclave.eligibleStates)
+      .then(({ states }) => {
+        if (active) setHasEligibleStateConclave(states.length > 0);
+      })
+      .catch(() => {
+        if (active) setHasEligibleStateConclave(null);
+      });
+    return () => { active = false; };
+  }, [admin.role, isSessionChecked, pathname]);
+
   const visibleNavItems = navItems.filter(([label]) => {
+    if (label === "Region Conclave") {
+      return ["SUPERADMIN", "ADMIN_REGION", "REGION_ADMIN"].includes(normalizeAdminRole(admin.role));
+    }
+    if (label === "State Conclave") {
+      return hasEligibleStateConclave && ["SUPERADMIN", "ADMIN_REGION", "REGION_ADMIN", "ADMIN_STATE", "STATE_ADMIN"].includes(normalizeAdminRole(admin.role));
+    }
+    if (label === "District Conclave") {
+      const role = normalizeAdminRole(admin.role);
+      if (role === "ADMIN_STATE" || role === "STATE_ADMIN") {
+        return hasEligibleStateConclave === false;
+      }
+      return ["SUPERADMIN", "ADMIN_REGION", "REGION_ADMIN", "ADMIN_DISTRICT", "DISTRICT_ADMIN"].includes(role);
+    }
     if (label === "Email Notification" || label === "Audit Trail") {
       return normalizeAdminRole(admin.role) === "SUPERADMIN";
     }
-    if (label === "Applications" || label === "Rankings") {
+    if (label === "Applications") {
       return hasAccess(admin.applicationsAccess);
     }
     if (label === "Users") return hasAccess(admin.usersAccess);
@@ -400,9 +438,11 @@ export function AdminShell({
                 <h1 className="truncate text-2xl font-black tracking-normal text-black md:text-3xl">
                   {title}
                 </h1>
-                <p className="mt-0.5 truncate text-sm font-semibold text-slate-600">
-                  {eyebrow ?? "Seva First Innovation Challenge"}
-                </p>
+                {eyebrow !== "" && (
+                  <p className="mt-0.5 truncate text-sm font-semibold text-slate-600">
+                    {eyebrow ?? "Seva First Innovation Challenge"}
+                  </p>
+                )}
               </div>
 
               <div className="ml-auto flex items-center gap-2 sm:gap-4">

@@ -803,7 +803,7 @@ export function AdminDashboardPage() {
         loading: boolean;
     } | null>(null);
     const [districtSort, setDistrictSort] = useState<{
-        col: "districtName" | "count" | "viewed" | "onEvaluation" | "evaluated" | "recommended" | "reviewed" | "rejected";
+        col: "districtName" | "count" | "viewed" | "onEvaluation" | "evaluated" | "recommended" | "rejected";
         dir: "asc" | "desc";
     }>({ col: "districtName", dir: "asc" });
     const [ccSort, setCcSort] = useState<{
@@ -855,7 +855,6 @@ export function AdminDashboardPage() {
         if (col === "onEvaluation") return mul * (a.onEvaluation - b.onEvaluation);
         if (col === "evaluated") return mul * (a.evaluated - b.evaluated);
         if (col === "recommended") return mul * (a.recommended - b.recommended);
-        if (col === "reviewed") return mul * (a.reviewed - b.reviewed);
         if (col === "rejected") return mul * (a.rejected - b.rejected);
         return 0;
     });
@@ -1174,9 +1173,8 @@ export function AdminDashboardPage() {
                                                     { col: "viewed", label: "Viewed", center: true },
                                                     { col: "onEvaluation", label: "On Evaluation", center: true },
                                                     { col: "evaluated", label: "Evaluated", center: true },
-                                                    { col: "recommended", label: "Qualified for next round", center: true },
-                                                    { col: "reviewed", label: "Under review", center: true },
-                                                    { col: "rejected", label: "Not qualified", center: true },
+                                                    { col: "recommended", label: "Eligible for shortlisting", center: true },
+                                                    { col: "rejected", label: "Not eligible and rejected", center: true },
                                                 ] as const
                                             ).map(({ col, label, center }) => (
                                                 <th key={col} className={`px-5 py-4${center ? " text-center" : ""}`}>
@@ -1228,9 +1226,6 @@ export function AdminDashboardPage() {
                                                     {row.recommended}
                                                 </td>
                                                 <td className="px-5 py-4 text-center font-bold">
-                                                    {row.reviewed}
-                                                </td>
-                                                <td className="px-5 py-4 text-center font-bold">
                                                     {row.rejected}
                                                 </td>
                                             </tr>
@@ -1243,10 +1238,9 @@ export function AdminDashboardPage() {
                                                     onEvaluation: acc.onEvaluation + row.onEvaluation,
                                                     evaluated: acc.evaluated + row.evaluated,
                                                     recommended: acc.recommended + row.recommended,
-                                                    reviewed: acc.reviewed + row.reviewed,
                                                     rejected: acc.rejected + row.rejected,
                                                 }),
-                                                { count: 0, viewed: 0, onEvaluation: 0, evaluated: 0, recommended: 0, reviewed: 0, rejected: 0 },
+                                                { count: 0, viewed: 0, onEvaluation: 0, evaluated: 0, recommended: 0, rejected: 0 },
                                             );
                                             return (
                                                 <tr className="border-t-2 border-slate-400 bg-slate-50 font-black text-[#0b1f3a]">
@@ -1258,7 +1252,6 @@ export function AdminDashboardPage() {
                                                     <td className="px-5 py-4 text-center">{totals.onEvaluation}</td>
                                                     <td className="px-5 py-4 text-center">{totals.evaluated}</td>
                                                     <td className="px-5 py-4 text-center">{totals.recommended}</td>
-                                                    <td className="px-5 py-4 text-center">{totals.reviewed}</td>
                                                     <td className="px-5 py-4 text-center">{totals.rejected}</td>
                                                 </tr>
                                             );
@@ -1588,9 +1581,8 @@ export function AdminDashboardPage() {
                                         { label: "Viewed", value: juryModal.data.viewed },
                                         { label: "On Evaluation", value: juryModal.data.onEvaluation },
                                         { label: "Evaluated", value: juryModal.data.evaluated },
-                                        { label: "Qualified for next round", value: juryModal.data.recommended },
-                                        { label: "Under review", value: juryModal.data.reviewed },
-                                        { label: "Not qualified", value: juryModal.data.rejected },
+                                        { label: "Eligible for shortlisting", value: juryModal.data.recommended },
+                                        { label: "Not eligible and rejected", value: juryModal.data.rejected },
                                     ].map(({ label, value }) => (
                                         <div
                                             key={label}

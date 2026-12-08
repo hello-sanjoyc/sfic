@@ -171,6 +171,7 @@ async function getJuryApplications(
                 deadline: access.deadline?.toISOString() ?? null,
                 isClosed: access.isSubmissionClosed,
                 isOpen: access.isOpen,
+                message: access.message,
                 startDate: access.startDate?.toISOString() ?? null,
             },
             pagination: {
@@ -387,7 +388,7 @@ async function resolveJuryApplication(
         return null;
     }
 
-    return { application, applicationId, isSubmissionClosed: access.level === "District" && access.isSubmissionClosed, juryId, pg, scopeValues: loaded.values };
+    return { application, applicationId, isSubmissionClosed: access.isSubmissionClosed || !access.isOpen, juryId, pg, scopeValues: loaded.values };
 }
 
 async function getJuryApplication(
@@ -416,8 +417,8 @@ async function getJuryApplication(
     return sendSuccess(request, reply, {
         data: {
             application: resolved.application,
-            // Once the district level final submission date has passed, the page offers "View evaluation" (if this jury member evaluated it) instead of Evaluate.
-            // State level jury members are not affected for now.
+            // Once this jury level's final submission date has passed, only an
+            // existing evaluation can be viewed.
             submission: { hasEvaluation: evaluation.rows.length > 0, isClosed: resolved.isSubmissionClosed },
         },
         message: "Jury application fetched.",

@@ -124,7 +124,7 @@ async function createProfile(request: FastifyRequest<{ Body: { categoryIds?: unk
     } catch (error: unknown) { return sendError(request, reply, { message: String((error as { code?: string }).code) === "23505" ? "A jury profile already exists for this email address." : "Unable to create jury profile.", statusCode: 400 }); }
 }
 
-async function listProfiles(request: FastifyRequest<{ Querystring: { districtId?: string; page?: string; pageSize?: string; search?: string; sortBy?: string; sortDirection?: string; stateId?: string } }>, reply: FastifyReply) {
+async function listProfiles(request: FastifyRequest<{ Querystring: { districtId?: string; page?: string; pageSize?: string; scope?: string; search?: string; sortBy?: string; sortDirection?: string; stateId?: string } }>, reply: FastifyReply) {
     const pool = db(request, reply); if (!pool) return reply;
     const access = (request as AuthenticatedAdminRequest).adminAccess;
     const page = Math.max(1, Number(request.query.page) || 1); const pageSize = Math.min(100, Math.max(1, Number(request.query.pageSize) || 10));
@@ -132,12 +132,36 @@ async function listProfiles(request: FastifyRequest<{ Querystring: { districtId?
     const sortBy = sortColumns[request.query.sortBy ?? ""] ?? sortColumns.createdAt; const direction = request.query.sortDirection === "asc" ? "ASC" : "DESC";
     const values: unknown[] = []; const conditions: string[] = [];
     const role = access.role.trim().toUpperCase().replace(/[\s-]+/g, "_");
-    if (role === "ADMIN_DISTRICT") { values.push(access.stateId, access.districtId); conditions.push(`jp.state_id=$${values.length - 1} AND jp.district_id=$${values.length}`); }
-    else if (role === "ADMIN_STATE") { values.push(access.stateId); conditions.push(`jp.state_id=$${values.length}`); }
-    else if (role === "ADMIN_REGION") conditions.push(`jp.state_id IN (SELECT id FROM states WHERE LOWER(TRIM(name_en)) IN ('west bengal','bihar','jharkhand'))`);
+    const regionStatesCondition = `jp.state_id IN (SELECT id FROM states WHERE LOWER(TRIM(name_en)) IN ('west bengal','bihar','jharkhand'))`;
+    if (role === "ADMIN_DISTRICT" || role === "DISTRICT_ADMIN") { values.push(access.stateId, access.districtId); conditions.push(`jp.state_id=$${values.length - 1} AND jp.district_id=$${values.length}`); }
+    else if (role === "ADMIN_STATE" || role === "STATE_ADMIN") { values.push(access.stateId); conditions.push(`jp.state_id=$${values.length}`); }
+    else if (role === "ADMIN_REGION" || role === "REGION_ADMIN") conditions.push(regionStatesCondition);
+    else if (role !== "SUPERADMIN") return sendError(request, reply, { message: "Access is not available for this user role.", statusCode: 403 });
+    const summaryConditions = role === "SUPERADMIN" ? [...conditions, regionStatesCondition] : conditions;
+    const summaryWhere = summaryConditions.length ? `WHERE ${summaryConditions.join(" AND ")}` : "";
+    const summaryResult = await pool.query<{ active_profiles: string; categories_covered: string; inactive_profiles: string; pending_verification: string; total_juries: string }>(
+        `SELECT COUNT(DISTINCT jp.id)::text AS total_juries,
+                COUNT(DISTINCT jp.id) FILTER (WHERE jp.invitation_accepted AND jp.is_active)::text AS active_profiles,
+                COUNT(DISTINCT jp.id) FILTER (WHERE NOT jp.invitation_accepted)::text AS pending_verification,
+                COUNT(DISTINCT jp.id) FILTER (WHERE jp.invitation_accepted AND NOT jp.is_active)::text AS inactive_profiles,
+                COUNT(DISTINCT jpc.challenge_category_id)::text AS categories_covered
+         FROM jury_profiles jp
+         LEFT JOIN jury_profile_categories jpc ON jpc.jury_profile_id = jp.id
+         ${summaryWhere}`,
+        values,
+    );
+    const summaryRow = summaryResult.rows[0];
+    const summary = {
+        totalJuries: Number(summaryRow?.total_juries ?? 0),
+        activeProfiles: Number(summaryRow?.active_profiles ?? 0),
+        pendingVerification: Number(summaryRow?.pending_verification ?? 0),
+        inactiveProfiles: Number(summaryRow?.inactive_profiles ?? 0),
+        categoriesCovered: Number(summaryRow?.categories_covered ?? 0),
+    };
     // State / District filters only narrow the list; the role scope above still applies.
     const filterStateId = number(request.query.stateId); if (filterStateId) { values.push(filterStateId); conditions.push(`jp.state_id=$${values.length}`); }
     const filterDistrictId = number(request.query.districtId); if (filterDistrictId) { values.push(filterDistrictId); conditions.push(`jp.district_id=$${values.length}`); }
+    if (request.query.scope === "State" || request.query.scope === "District") { values.push(request.query.scope); conditions.push(`jp.scope=$${values.length}`); }
     const search = request.query.search?.trim(); if (search) { values.push(`%${search}%`); conditions.push(`(jp.full_name ILIKE $${values.length} OR jp.email ILIKE $${values.length} OR jp.mobile ILIKE $${values.length})`); }
     const where = conditions.length ? `WHERE ${conditions.join(" AND ")}` : "";
     const total = await pool.query<{ count: string }>(`SELECT COUNT(*)::text AS count FROM jury_profiles jp ${where}`, values);
@@ -182,7 +206,7 @@ async function listProfiles(request: FastifyRequest<{ Querystring: { districtId?
             for (const row of byCategory.rows) { const list = categoryActivity.get(Number(row.jury_id)) ?? []; list.push({ categoryId: Number(row.category_id), evaluatedCount: Number(row.evaluated), name: row.name, onEvaluationCount: Number(row.on_evaluation), recommendedCount: Number(row.recommended), rejectedCount: Number(row.rejected), reviewedCount: Number(row.reviewed), totalCount: Number(row.total), viewedCount: Number(row.viewed) }); categoryActivity.set(Number(row.jury_id), list); }
         } catch (error) { request.server.log.error(error); }
     }
-    return sendSuccess(request, reply, { data: { juries: result.rows.map((row) => ({ id: Number(row.id), evaluatedCount: (activity.get(Number(row.id)) ?? noActivity).evaluated, onEvaluationCount: (activity.get(Number(row.id)) ?? noActivity).onEvaluation, recommendedCount: (activity.get(Number(row.id)) ?? noActivity).recommended, rejectedCount: (activity.get(Number(row.id)) ?? noActivity).rejected, reviewedCount: (activity.get(Number(row.id)) ?? noActivity).reviewed, totalCount: (activity.get(Number(row.id)) ?? noActivity).total, viewedCount: (activity.get(Number(row.id)) ?? noActivity).viewed, name: row.full_name, email: row.email, mobile: row.mobile, scope: row.scope, state: row.state_name, district: row.district_name, categories: row.categories ?? [], categoryCounts: categoryActivity.get(Number(row.id)) ?? [], status: juryStatus(row), createdAt: row.created_at.toISOString() })), pagination: { page, pageSize, total: count, totalPages: Math.max(1, Math.ceil(count / pageSize)) } }, message: "Jury profiles fetched." });
+    return sendSuccess(request, reply, { data: { juries: result.rows.map((row) => ({ id: Number(row.id), evaluatedCount: (activity.get(Number(row.id)) ?? noActivity).evaluated, onEvaluationCount: (activity.get(Number(row.id)) ?? noActivity).onEvaluation, recommendedCount: (activity.get(Number(row.id)) ?? noActivity).recommended, rejectedCount: (activity.get(Number(row.id)) ?? noActivity).rejected, reviewedCount: (activity.get(Number(row.id)) ?? noActivity).reviewed, totalCount: (activity.get(Number(row.id)) ?? noActivity).total, viewedCount: (activity.get(Number(row.id)) ?? noActivity).viewed, name: row.full_name, email: row.email, mobile: row.mobile, scope: row.scope, state: row.state_name, district: row.district_name, categories: row.categories ?? [], categoryCounts: categoryActivity.get(Number(row.id)) ?? [], status: juryStatus(row), createdAt: row.created_at.toISOString() })), pagination: { page, pageSize, total: count, totalPages: Math.max(1, Math.ceil(count / pageSize)) }, summary }, message: "Jury profiles fetched." });
 }
 
 async function getAdminProfile(request: FastifyRequest<{ Params: { id?: string } }>, reply: FastifyReply) {

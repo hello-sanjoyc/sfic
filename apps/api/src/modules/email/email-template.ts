@@ -164,7 +164,7 @@ export function renderVerificationEmail(input: {
     });
 }
 
-function renderDetailRows(details: Array<{ label: string; value?: string }>) {
+export function renderDetailRows(details: Array<{ label: string; value?: string }>) {
     const rows = details
         .filter((detail) => detail.value?.trim())
         .map(

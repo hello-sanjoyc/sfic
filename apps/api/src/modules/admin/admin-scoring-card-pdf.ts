@@ -678,9 +678,9 @@ class ScoringCardBuilder {
         this.rect(recX, tsY, recW, totalRowH, orange);
         this.setFill(white);
         const rec = data.recommendation === "Recommend"
-            ? "Qualified for next round"
+            ? "Eligible for shortlisting"
             : data.recommendation === "Reject"
-              ? "Not qualified"
+              ? "Not eligible and rejected"
               : data.recommendation === "Review"
                 ? "Under review"
                 : data.recommendation ?? "-";
@@ -693,14 +693,17 @@ class ScoringCardBuilder {
             recX + (recW - recSmallW) / 2,
             tsY + totalRowH - 9,
         );
-        const recLabelW = this.estimateWidth(rec, 11);
-        this.text(
-            "F2",
-            11,
-            rec,
-            recX + (recW - recLabelW) / 2,
-            tsY + totalRowH / 2 - 4,
-        );
+        const recLines = wrapText(rec, recW - 12, 9);
+        recLines.forEach((text, index) => {
+            const textWidth = this.estimateWidth(text, 9);
+            this.text(
+                "F2",
+                9,
+                text,
+                recX + (recW - textWidth) / 2,
+                tsY + 16 - index * 10,
+            );
+        });
 
         // Vertical dividers on total row
         this.vline(midX, tsY, totalRowH, border);

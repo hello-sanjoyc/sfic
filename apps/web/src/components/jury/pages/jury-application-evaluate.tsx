@@ -76,13 +76,13 @@ type ApplicationDetails = {
 const MAX_SCORE = 10;
 
 const zoneMessages = {
-    green: "Green Zone: Qualified for next round, to be presented at the District Conclave.",
-    red: "Red Zone: Not qualified for further review cycles.",
-    yellow: "Yellow Zone: Retained for further decision.",
+    green: "Green Zone: Eligible for shortlisting, to be presented at the District Conclave.",
+    red: "Red Zone: Not eligible and rejected from further review cycles.",
+    yellow: "Yellow Zone: Eligible for shortlisting.",
 } as const;
 
-const recommendations = ["Recommend", "Reject", "Review"] as const;
-type Recommendation = (typeof recommendations)[number];
+const selectableRecommendations = ["Recommend", "Reject"] as const;
+type Recommendation = (typeof selectableRecommendations)[number] | "Review";
 
 const proposalLabels: Record<ProposalKey, string> = {
     beneficiaries: "Beneficiaries",
@@ -179,7 +179,7 @@ function scoreBand(scores: Record<string, string | number>) {
     const entered = Object.values(scores).filter(isEnteredScore);
     if (entered.length !== sections.length) return null;
 
-    const total = entered.reduce<number>((sum, value) => sum + Number(value), 0);
+    const total = Math.round(entered.reduce<number>((sum, value) => sum + Number(value), 0) * 100) / 100;
     return total >= 75 ? "green" : total >= 50 ? "yellow" : "red";
 }
 
@@ -288,7 +288,7 @@ export function JuryApplicationEvaluatePage({
             enteredScores.reduce((sum, value) => sum + Number(value), 0) * 100,
         ) / 100;
     // The score band only applies once every criterion has been scored, so a
-    // half-filled form doesn't flash red or pick "Reject" too early.
+    // half-filled form doesn't select a recommendation too early.
     const isFullyScored = enteredScores.length === sections.length;
     const band = !isFullyScored
         ? null
@@ -329,16 +329,17 @@ export function JuryApplicationEvaluatePage({
                     ),
                 );
                 setComments(started.evaluation.comments);
-                // Reject goes with a total below 50 and nothing else.
                 const loadedBand = scoreBand(started.evaluation.scores);
                 const loadedRecommendation = (started.evaluation
                     .recommendation || "") as Recommendation | "";
                 setRecommendation(
-                    loadedBand === "red"
-                        ? "Reject"
-                        : loadedBand && loadedRecommendation === "Reject"
-                          ? ""
-                          : loadedRecommendation,
+                    started.evaluation.readOnly
+                        ? loadedRecommendation
+                        : loadedBand === "red"
+                          ? "Reject"
+                          : loadedBand
+                            ? "Recommend"
+                            : "",
                 );
                 setApplication(detail.application);
                 hydratedRef.current = true;
@@ -485,8 +486,7 @@ export function JuryApplicationEvaluatePage({
     // Numbers from 0 to 10 with up to 2 decimal places (e.g. 7.39): strip
     // anything that isn't a digit or a single decimal point, cap decimals at
     // 2 places, and ignore any entry that would go above the maximum. A
-    // total below 50 sets the recommendation to Reject; from 50 up, Reject
-    // is not allowed.
+    // complete total below 50 selects Reject; 50 or above selects Recommend.
     const changeScore = (key: string, input: string) => {
         let value = input.replace(/[^0-9.]/g, "");
         const firstDot = value.indexOf(".");
@@ -500,11 +500,7 @@ export function JuryApplicationEvaluatePage({
         const next = { ...scores, [key]: value };
         const nextBand = scoreBand(next);
 
-        if (nextBand === "red") {
-            setRecommendation("Reject");
-        } else if (recommendation === "Reject") {
-            setRecommendation("");
-        }
+        setRecommendation(nextBand === "red" ? "Reject" : nextBand ? "Recommend" : "");
 
         dirtyRef.current = true;
         setSaveState("pending");
@@ -885,7 +881,7 @@ export function JuryApplicationEvaluatePage({
                                 Jury recommendation:
                             </legend>
                             <div className="flex flex-wrap gap-x-5 gap-y-2">
-                                {recommendations.map((option) => (
+                                {selectableRecommendations.map((option) => (
                                     <label
                                         className={`flex items-center gap-2 text-base font-black ${
                                             isReadOnly
@@ -905,9 +901,7 @@ export function JuryApplicationEvaluatePage({
                                             // The radio stays enabled (not greyed out) but cannot be changed.
                                             disabled={
                                                 !isReadOnly &&
-                                                (option === "Reject"
-                                                    ? band === "green" || band === "yellow"
-                                                    : band === "red")
+                                                (!band || (option === "Reject" ? band !== "red" : band === "red"))
                                             }
                                             name="jury-recommendation"
                                             onChange={() => {
@@ -925,19 +919,29 @@ export function JuryApplicationEvaluatePage({
                                     </label>
                                 ))}
                             </div>
+                            {recommendation === "Review" && (
+                                <p className="text-xs font-semibold text-[#fbc878]">
+                                    Saved recommendation: Under review
+                                </p>
+                            )}
                             {isReadOnly && !recommendation && (
                                 <p className="text-xs font-semibold text-[#fbc878]">
                                     No recommendation was recorded for this evaluation.
                                 </p>
                             )}
+                            {!isReadOnly && !band && (
+                                <p className="text-xs font-semibold text-[#fbc878]">
+                                    Score all criteria to select a recommendation automatically.
+                                </p>
+                            )}
                             {!isReadOnly && band === "red" && (
                                 <p className="text-xs font-semibold text-[#fbc878]">
-                                    A total below 50 is recorded as Not qualified.
+                                    A total below 50 automatically selects Not eligible and rejected.
                                 </p>
                             )}
                             {!isReadOnly && (band === "green" || band === "yellow") && (
                                 <p className="text-xs font-semibold text-[#fbc878]">
-                                    Not qualified is not available for a total of 50 or above.
+                                    A total of 50 or above automatically selects Eligible for shortlisting.
                                 </p>
                             )}
                         </fieldset>

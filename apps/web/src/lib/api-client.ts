@@ -95,6 +95,7 @@ function getErrorMessage(body: unknown) {
 function isAdminEndpoint(endpoint: string) {
   return (
     endpoint.includes("/api/v1/admin/") ||
+    endpoint.includes("/api/v1/conclave/") ||
     endpoint.includes("/api/v1/jury/admin/") ||
     endpoint.startsWith("/admin/")
   );

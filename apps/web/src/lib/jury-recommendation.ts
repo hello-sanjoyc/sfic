@@ -1,6 +1,6 @@
 const labels: Record<string, string> = {
-  Recommend: "Qualified for next round",
-  Reject: "Not qualified",
+  Recommend: "Eligible for shortlisting",
+  Reject: "Not eligible and rejected",
   Review: "Under review",
 };
 

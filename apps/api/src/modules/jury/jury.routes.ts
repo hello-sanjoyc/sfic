@@ -7,7 +7,7 @@ import { juryDashboardController } from "./jury.dashboard.js";
 import { juryEvaluationController } from "./jury.evaluation.js";
 
 export const juryRoutes: FastifyPluginAsync = async (app) => {
-    app.get<{ Querystring: { districtId?: string; page?: string; pageSize?: string; search?: string; sortBy?: string; sortDirection?: string; stateId?: string } }>("/admin/profiles", { preHandler: authenticateAdmin }, juryController.listProfiles);
+    app.get<{ Querystring: { districtId?: string; page?: string; pageSize?: string; scope?: string; search?: string; sortBy?: string; sortDirection?: string; stateId?: string } }>("/admin/profiles", { preHandler: authenticateAdmin }, juryController.listProfiles);
     app.get<{ Params: { id?: string } }>("/admin/profiles/:id", { preHandler: authenticateAdmin }, juryController.getAdminProfile);
     app.patch<{ Params: { id?: string }; Body: Record<string, unknown> }>("/admin/profiles/:id", { preHandler: authenticateAdmin }, juryController.updateAdminProfile);
     app.post<{ Params: { id?: string }; Body: { language?: string } }>("/admin/profiles/:id/resend-invitation", { preHandler: authenticateAdmin }, juryController.resendInvitation);

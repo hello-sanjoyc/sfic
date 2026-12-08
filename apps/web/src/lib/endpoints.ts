@@ -22,6 +22,73 @@ export const endpoints = {
         participantCategoryInstituteTypes: `${api}/common/participant-category-institute-types`,
         states: `${api}/common/states`,
     },
+    conclave: {
+        eligibleForShortlisting: `${api}/conclave/eligible-for-shortlisting`,
+        eligibleStates: `${api}/conclave/states/eligible`,
+        eligibleDistrictStates: `${api}/conclave/districts/eligible-states`,
+        stateSettings: (stateId: string | number) =>
+            `${api}/conclave/states/${stateId}/settings`,
+        stateEvaluationStatus: (stateId: string | number) =>
+            `${api}/conclave/states/${stateId}/evaluation-status`,
+        stateRankCards: (stateId: string | number) =>
+            `${api}/conclave/states/${stateId}/rank-cards`,
+        stateShortlist: (stateId: string | number) =>
+            `${api}/conclave/states/${stateId}/shortlist`,
+        stateRankListPdf: (stateId: string | number, category: "junior" | "open") =>
+            `${api}/conclave/states/${stateId}/rank-lists/${category}/pdf`,
+        stateResult: (stateId: string | number) =>
+            `${api}/conclave/states/${stateId}/results`,
+        stateResultRankListPdf: (stateId: string | number, category: "junior" | "open") =>
+            `${api}/conclave/states/${stateId}/results/rank-lists/${category}/pdf`,
+        stateResultMarks: (stateId: string | number) =>
+            `${api}/conclave/states/${stateId}/results/marks`,
+        stateResultRanks: (stateId: string | number) =>
+            `${api}/conclave/states/${stateId}/results/ranks`,
+        stateRegionShortlist: (stateId: string | number) =>
+            `${api}/conclave/states/${stateId}/results/region-shortlist`,
+        stateTestInvitation: (stateId: string | number) =>
+            `${api}/conclave/states/${stateId}/invitations/test`,
+        stateSendInvitation: (stateId: string | number) =>
+            `${api}/conclave/states/${stateId}/invitations/send`,
+        districtSettings: (districtId: string | number) =>
+            `${api}/conclave/districts/${districtId}/settings`,
+        districtRankCards: (districtId: string | number) =>
+            `${api}/conclave/districts/${districtId}/rank-cards`,
+        districtShortlist: (districtId: string | number) =>
+            `${api}/conclave/districts/${districtId}/shortlist`,
+        districtResult: (districtId: string | number) =>
+            `${api}/conclave/districts/${districtId}/results`,
+        districtResultRankListPdf: (districtId: string | number, category: "junior" | "open") =>
+            `${api}/conclave/districts/${districtId}/results/rank-lists/${category}/pdf`,
+        districtResultMarks: (districtId: string | number) =>
+            `${api}/conclave/districts/${districtId}/results/marks`,
+        districtResultRanks: (districtId: string | number) =>
+            `${api}/conclave/districts/${districtId}/results/ranks`,
+        districtRegionShortlist: (districtId: string | number) =>
+            `${api}/conclave/districts/${districtId}/results/region-shortlist`,
+        districtRankListPdf: (districtId: string | number, category: "junior" | "open") =>
+            `${api}/conclave/districts/${districtId}/rank-lists/${category}/pdf`,
+        districtTestInvitation: (districtId: string | number) =>
+            `${api}/conclave/districts/${districtId}/invitations/test`,
+        districtSendInvitation: (districtId: string | number) =>
+            `${api}/conclave/districts/${districtId}/invitations/send`,
+        districtEvaluationStatus: (districtId: string | number) =>
+            `${api}/conclave/districts/${districtId}/evaluation-status`,
+        regionSettings: (regionCode: string) =>
+            `${api}/conclave/regions/${encodeURIComponent(regionCode)}/settings`,
+        regionResult: (regionCode: string) =>
+            `${api}/conclave/regions/${encodeURIComponent(regionCode)}/results`,
+        regionResultMarks: (regionCode: string) =>
+            `${api}/conclave/regions/${encodeURIComponent(regionCode)}/results/marks`,
+        regionResultRanks: (regionCode: string) =>
+            `${api}/conclave/regions/${encodeURIComponent(regionCode)}/results/ranks`,
+        regionResultRankListPdf: (regionCode: string) =>
+            `${api}/conclave/regions/${encodeURIComponent(regionCode)}/results/rank-list/pdf`,
+        regionInvitations: (regionCode: string) =>
+            `${api}/conclave/regions/${encodeURIComponent(regionCode)}/invitations`,
+        regionSendInvitation: (regionCode: string) =>
+            `${api}/conclave/regions/${encodeURIComponent(regionCode)}/invitations/send`,
+    },
     participants: {
         application: (hash: string) =>
             `${api}/participants/applications/${encodeURIComponent(hash)}`,

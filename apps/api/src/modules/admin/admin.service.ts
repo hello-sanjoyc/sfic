@@ -7,6 +7,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import type { PoolClient, QueryResultRow } from "pg";
 import { getApiContent } from "../../content/index.js";
 import { emailService } from "../email/email.service.js";
+import { juryEvaluationStartDate, juryStateCode } from "../common/jury-stage.js";
 import type {
     AdminApplicationDocumentDownload,
     AdminApplicationDetails,
@@ -708,10 +709,24 @@ export function appendApplicationScopeCondition(
     }
 }
 
-function applicationScopeAndSql(access: AdminAccessContext | undefined, alias: string) {
+function applicationScopeAndSql(
+    access: AdminAccessContext | undefined,
+    alias: string,
+    filterStateId?: number,
+    filterDistrictId?: number,
+) {
     const values: unknown[] = [];
     const conditions: string[] = [];
     appendApplicationScopeCondition(conditions, values, access, alias);
+
+    if (filterStateId) {
+        values.push(filterStateId);
+        conditions.push(`${alias}.state_id = $${values.length}`);
+    }
+    if (filterDistrictId) {
+        values.push(filterDistrictId);
+        conditions.push(`${alias}.district_id = $${values.length}`);
+    }
 
     return {
         sql: conditions.length ? `AND ${conditions.join(" AND ")}` : "",
@@ -3320,6 +3335,8 @@ async function getPageViewAnalytics(
 async function getDashboardCounts(
     pg: DatabasePool,
     access?: AdminAccessContext,
+    filterStateId?: number,
+    filterDistrictId?: number,
 ): Promise<AdminDashboardCountsResult> {
     const topRowUsesRegionalContext =
         hasScopedStateAccess(access) || hasScopedDistrictAccess(access);
@@ -3338,8 +3355,18 @@ async function getDashboardCounts(
     const stateScope = topRowUsesRegionalContext
         ? { sql: "", values: [] }
         : applicationScopeAndSql(access, "pa");
-    const categoryScope = applicationScopeAndSql(access, "pa");
-    const modeScope = applicationScopeAndSql(access, "pa");
+    const categoryScope = applicationScopeAndSql(
+        access,
+        "pa",
+        filterStateId,
+        filterDistrictId,
+    );
+    const modeScope = applicationScopeAndSql(
+        access,
+        "pa",
+        filterStateId,
+        filterDistrictId,
+    );
     const [
         summaryResult,
         stateResult,
@@ -3896,10 +3923,23 @@ async function getApplications(
                 WHERE afs.application_id = pa.id
             ), '[]'::jsonb),
             'isLocked', EXISTS (
+                SELECT 1 FROM public.jury_evaluations je
+                WHERE je.application_id = pa.id
+            ) OR EXISTS (
                 SELECT 1
                 FROM public.app_settings aps
                 JOIN public.states st_lock ON st_lock.id = pa.state_id
                 WHERE aps.is_active = TRUE
+                  AND EXISTS (
+                      SELECT 1 FROM public.app_settings flag
+                      WHERE flag.is_active = TRUE
+                        AND flag.setting_key = 'JURY_DISTRICT_EVALUATION_' || CASE
+                            WHEN LOWER(TRIM(st_lock.name_en)) = 'bihar' THEN 'BI'
+                            WHEN LOWER(TRIM(st_lock.name_en)) = 'jharkhand' THEN 'JH'
+                            WHEN LOWER(TRIM(st_lock.name_en)) = 'west bengal' THEN 'WB'
+                        END
+                        AND LOWER(TRIM(flag.setting_value)) = 'true'
+                  )
                   AND aps.setting_key = 'JURY_DISTRICT_EVALUATION_START_DATE_' || CASE
                       WHEN LOWER(TRIM(st_lock.name_en)) = 'bihar' THEN 'BI'
                       WHEN LOWER(TRIM(st_lock.name_en)) = 'jharkhand' THEN 'JH'
@@ -4184,7 +4224,7 @@ async function updateApplication(
             return null;
         }
 
-        // Block editing once the district evaluation window has opened for this application's state.
+        // Block editing once the enabled jury evaluation window has opened.
         const stateRow = await client.query<{ state_name: string }>(
             `SELECT LOWER(TRIM(st.name_en)) AS state_name
              FROM public.participant_applications pa
@@ -4194,26 +4234,29 @@ async function updateApplication(
         );
         const stateName = stateRow.rows[0]?.state_name;
         if (stateName) {
-            const stateCodes: Record<string, string> = { bihar: "BI", jharkhand: "JH", "west bengal": "WB" };
-            const code = stateCodes[stateName];
+            const code = juryStateCode(stateName);
             if (code) {
-                const settingRow = await client.query<{ setting_value: string }>(
-                    `SELECT setting_value FROM public.app_settings
-                     WHERE is_active = TRUE AND setting_key = $1 LIMIT 1`,
-                    [`JURY_DISTRICT_EVALUATION_START_DATE_${code}`],
+                const settingRows = await client.query<{ setting_key: string; setting_value: string }>(
+                    `SELECT setting_key, setting_value FROM public.app_settings
+                     WHERE is_active = TRUE AND setting_key = ANY($1::text[])`,
+                    [[`JURY_DISTRICT_EVALUATION_${code}`, `JURY_DISTRICT_EVALUATION_START_DATE_${code}`]],
                 );
-                const startVal = settingRow.rows[0]?.setting_value;
-                if (startVal?.trim()) {
-                    const startDate = new Date(startVal.trim());
-                    if (!Number.isNaN(startDate.getTime()) && startDate.getTime() <= Date.now()) {
-                        await client.query("ROLLBACK");
-                        throw new AdminRuleError(
-                            "This application is under district evaluation and can no longer be edited.",
-                            403,
-                        );
-                    }
+                const startDate = juryEvaluationStartDate(Object.fromEntries(settingRows.rows.map((row) => [row.setting_key, row.setting_value])), code);
+                if (startDate && startDate.getTime() <= Date.now()) {
+                    throw new AdminRuleError(
+                        "This application is under jury evaluation and can no longer be edited.",
+                        403,
+                    );
                 }
             }
+        }
+
+        const evaluationStarted = await client.query<{ started: boolean }>(
+            `SELECT EXISTS (SELECT 1 FROM public.jury_evaluations WHERE application_id = $1) AS started`,
+            [input.applicationId],
+        );
+        if (evaluationStarted.rows[0]?.started) {
+            throw new AdminRuleError("This application is under jury evaluation and can no longer be edited.", 403);
         }
 
         if (applicationUpdates.size) {
@@ -4307,7 +4350,7 @@ async function deleteApplication(
             return null;
         }
 
-        // Block deletion once the district evaluation window has opened for this application's state.
+        // Block deletion once the enabled jury evaluation window has opened.
         const stateRow = await client.query<{ state_name: string }>(
             `SELECT LOWER(TRIM(st.name_en)) AS state_name
              FROM public.participant_applications pa
@@ -4317,26 +4360,29 @@ async function deleteApplication(
         );
         const stateName = stateRow.rows[0]?.state_name;
         if (stateName) {
-            const stateCodes: Record<string, string> = { bihar: "BI", jharkhand: "JH", "west bengal": "WB" };
-            const code = stateCodes[stateName];
+            const code = juryStateCode(stateName);
             if (code) {
-                const settingRow = await client.query<{ setting_value: string }>(
-                    `SELECT setting_value FROM public.app_settings
-                     WHERE is_active = TRUE AND setting_key = $1 LIMIT 1`,
-                    [`JURY_DISTRICT_EVALUATION_START_DATE_${code}`],
+                const settingRows = await client.query<{ setting_key: string; setting_value: string }>(
+                    `SELECT setting_key, setting_value FROM public.app_settings
+                     WHERE is_active = TRUE AND setting_key = ANY($1::text[])`,
+                    [[`JURY_DISTRICT_EVALUATION_${code}`, `JURY_DISTRICT_EVALUATION_START_DATE_${code}`]],
                 );
-                const startVal = settingRow.rows[0]?.setting_value;
-                if (startVal?.trim()) {
-                    const startDate = new Date(startVal.trim());
-                    if (!Number.isNaN(startDate.getTime()) && startDate.getTime() <= Date.now()) {
-                        await client.query("ROLLBACK");
-                        throw new AdminRuleError(
-                            "This application is under district evaluation and can no longer be deleted.",
-                            403,
-                        );
-                    }
+                const startDate = juryEvaluationStartDate(Object.fromEntries(settingRows.rows.map((row) => [row.setting_key, row.setting_value])), code);
+                if (startDate && startDate.getTime() <= Date.now()) {
+                    throw new AdminRuleError(
+                        "This application is under jury evaluation and can no longer be deleted.",
+                        403,
+                    );
                 }
             }
+        }
+
+        const evaluationStarted = await client.query<{ started: boolean }>(
+            `SELECT EXISTS (SELECT 1 FROM public.jury_evaluations WHERE application_id = $1) AS started`,
+            [applicationId],
+        );
+        if (evaluationStarted.rows[0]?.started) {
+            throw new AdminRuleError("This application is under jury evaluation and can no longer be deleted.", 403);
         }
 
         const documentsResult =
@@ -4775,6 +4821,7 @@ async function getDashboardJuryCategoryEvaluation(
     categoryKey: string,
     access?: AdminAccessContext,
     districtId?: number,
+    level?: "District" | "State",
 ): Promise<AdminDashboardJuryCategoryEvaluationResult | null> {
     const categoryId = Number(categoryKey.replace("challengeCategory", ""));
     if (!Number.isFinite(categoryId) || categoryId <= 0) return null;
@@ -4813,34 +4860,35 @@ async function getDashboardJuryCategoryEvaluation(
         rejected: string;
     };
 
+    const levelFilter = level ? ` AND je.level = $${districtId ? 4 : 3}` : "";
     const result = await pg.query<CountRow>(
         `SELECT
             COUNT(pa.id)::text AS total,
             COUNT(pa.id) FILTER (WHERE EXISTS (
                 SELECT 1 FROM public.jury_application_views jv WHERE jv.application_id = pa.id
             ) AND NOT EXISTS (
-                SELECT 1 FROM public.jury_evaluations je WHERE je.application_id = pa.id
+                SELECT 1 FROM public.jury_evaluations je WHERE je.application_id = pa.id${levelFilter}
             ))::text AS viewed,
             COUNT(pa.id) FILTER (WHERE EXISTS (
-                SELECT 1 FROM public.jury_evaluations je WHERE je.application_id = pa.id AND je.status = 'in_progress'
+                SELECT 1 FROM public.jury_evaluations je WHERE je.application_id = pa.id AND je.status = 'in_progress'${levelFilter}
             ))::text AS on_evaluation,
             COUNT(pa.id) FILTER (WHERE EXISTS (
-                SELECT 1 FROM public.jury_evaluations je WHERE je.application_id = pa.id AND je.status IN ('submitted', 'auto_submitted')
+                SELECT 1 FROM public.jury_evaluations je WHERE je.application_id = pa.id AND je.status IN ('submitted', 'auto_submitted')${levelFilter}
             ))::text AS evaluated,
             COUNT(pa.id) FILTER (WHERE EXISTS (
-                SELECT 1 FROM public.jury_evaluations je WHERE je.application_id = pa.id AND je.status IN ('submitted', 'auto_submitted') AND je.recommendation = 'Recommend'
+                SELECT 1 FROM public.jury_evaluations je WHERE je.application_id = pa.id AND je.status IN ('submitted', 'auto_submitted') AND je.recommendation = 'Recommend'${levelFilter}
             ))::text AS recommended,
             COUNT(pa.id) FILTER (WHERE EXISTS (
-                SELECT 1 FROM public.jury_evaluations je WHERE je.application_id = pa.id AND je.status IN ('submitted', 'auto_submitted') AND je.recommendation = 'Review'
+                SELECT 1 FROM public.jury_evaluations je WHERE je.application_id = pa.id AND je.status IN ('submitted', 'auto_submitted') AND je.recommendation = 'Review'${levelFilter}
             ))::text AS reviewed,
             COUNT(pa.id) FILTER (WHERE EXISTS (
-                SELECT 1 FROM public.jury_evaluations je WHERE je.application_id = pa.id AND je.status IN ('submitted', 'auto_submitted') AND je.recommendation = 'Reject'
+                SELECT 1 FROM public.jury_evaluations je WHERE je.application_id = pa.id AND je.status IN ('submitted', 'auto_submitted') AND je.recommendation = 'Reject'${levelFilter}
             ))::text AS rejected
          FROM public.participant_applications pa
          WHERE pa.status = 'submitted'
            AND pa.state_id = $1
            AND pa.challenge_category_id = $2${districtId ? " AND pa.district_id = $3" : ""}`,
-        districtId ? [stateId, categoryId, districtId] : [stateId, categoryId],
+        [...(districtId ? [stateId, categoryId, districtId] : [stateId, categoryId]), ...(level ? [level] : [])],
     );
 
     let scopeLabel = meta.rows[0].state_label;

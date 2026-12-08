@@ -15,6 +15,7 @@ import { registrationService } from "./modules/registrations/registration.servic
 import { registrationRoutes } from "./modules/registrations/index.js";
 import { analyticsRoutes } from "./modules/analytics/index.js";
 import { juryRoutes } from "./modules/jury/index.js";
+import { conclaveRoutes } from "./modules/conclave/index.js";
 import { autoSubmitExpiredEvaluations } from "./modules/jury/jury.evaluation.js";
 import { auditService } from "./modules/audit/index.js";
 
@@ -330,6 +331,7 @@ export function buildApp() {
     app.register(adminRoutes, { prefix: "/api/v1/admin" });
     app.register(participantRoutes, { prefix: "/api/v1/participants" });
     app.register(juryRoutes, { prefix: "/api/v1/jury" });
+    app.register(conclaveRoutes, { prefix: "/api/v1/conclave" });
     app.register(registrationRoutes, { prefix: "/api/v1/registrations" });
 
     app.setNotFoundHandler((request, reply) =>

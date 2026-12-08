@@ -1,6 +1,6 @@
 "use client";
 
-import { Award, CheckCircle2, ChevronDown, ChevronLeft, ChevronRight, ChevronsUpDown, ChevronUp, Mail, MapPin, Plus, Search, Send, Users, X } from "lucide-react";
+import { Award, CheckCircle2, ChevronDown, ChevronLeft, ChevronRight, ChevronsUpDown, ChevronUp, Mail, MapPin, Plus, Search, Send, UserX, Users, X } from "lucide-react";
 import { Fragment, useEffect, useMemo, useState } from "react";
 import Link from "next/link";
 import { AUTH_STORAGE_KEY } from "@/components/auth";
@@ -11,6 +11,7 @@ import { endpoints } from "@/lib/endpoints";
 type JuryScope = "State" | "District";
 type CategoryCounts = { categoryId: number; evaluatedCount: number; name: string; onEvaluationCount: number; recommendedCount: number; rejectedCount: number; reviewedCount: number; totalCount: number; viewedCount: number };
 type Jury = { categories: string[]; categoryCounts?: CategoryCounts[]; email: string; evaluatedCount?: number; onEvaluationCount?: number; recommendedCount?: number; rejectedCount?: number; reviewedCount?: number; totalCount?: number; viewedCount?: number; id?: number; mobile: string; name: string; scope: JuryScope; location: string; status: "Active" | "Inactive" | "Invitation pending" };
+type JurySummary = { totalJuries: number; activeProfiles: number; pendingVerification: number; inactiveProfiles: number; categoriesCovered: number };
 type StoredAdmin = { actor?: string; admin?: { districtId?: number | null; role?: string; stateId?: number | null } };
 type LookupItem = { id: number; name: { en: string } };
 type JuryLookups = { challengeCategories: LookupItem[]; districts: Array<LookupItem & { stateId: number }>; states: LookupItem[] };
@@ -20,14 +21,13 @@ type AppSetting = { key: string; value: string };
 const DEFAULT_MAX_CATEGORIES = 2;
 
 // Per-jury counts, defined as on the jury dashboard's category table.
-const countColumns: Array<{ key: "evaluatedCount" | "onEvaluationCount" | "recommendedCount" | "rejectedCount" | "reviewedCount" | "totalCount" | "viewedCount"; label: string }> = [
+const countColumns: Array<{ key: "evaluatedCount" | "onEvaluationCount" | "recommendedCount" | "rejectedCount" | "totalCount" | "viewedCount"; label: string }> = [
   { key: "totalCount", label: "Total" },
   { key: "viewedCount", label: "Viewed" },
   { key: "onEvaluationCount", label: "On Evaluation" },
   { key: "evaluatedCount", label: "Evaluated" },
-  { key: "recommendedCount", label: "Qualified for next round" },
-  { key: "reviewedCount", label: "Under review" },
-  { key: "rejectedCount", label: "Not qualified" },
+  { key: "recommendedCount", label: "Eligible for shortlisting" },
+  { key: "rejectedCount", label: "Not eligible and rejected" },
 ];
 
 const categoryOptions = ["Agriculture & Rural Development", "Clean Energy", "Education", "Healthcare", "Urban Innovation", "Water & Sanitation"];
@@ -72,6 +72,8 @@ export function AdminJuriesPage() {
   const [jurySortDirection, setJurySortDirection] = useState<"asc" | "desc">("desc");
   const [juryTotal, setJuryTotal] = useState(0);
   const [juryTotalPages, setJuryTotalPages] = useState(1);
+  const [jurySummary, setJurySummary] = useState<JurySummary | null>(null);
+  const [juryReloadKey, setJuryReloadKey] = useState(0);
   const [resendingId, setResendingId] = useState<number | null>(null);
   const [notice, setNotice] = useState("");
   const [filterStateId, setFilterStateId] = useState("");
@@ -101,7 +103,7 @@ export function AdminJuriesPage() {
 
   useEffect(() => { apiClient.get<AppSetting[]>(endpoints.common.appSettings).then((settings) => { const value = Number(settings.find((setting) => setting.key === "JURY_MAX_CHALLENGE_CATEGORY")?.value); if (Number.isFinite(value) && value > 0) setMaxCategories(value); }).catch(() => {}); }, []);
 
-  useEffect(() => { let mounted = true; setIsLoadingJuries(true); apiClient.get<{ juries: Array<{ categories: string[]; categoryCounts?: CategoryCounts[]; district: string | null; email: string; evaluatedCount?: number; onEvaluationCount?: number; recommendedCount?: number; rejectedCount?: number; reviewedCount?: number; totalCount?: number; viewedCount?: number; id: number; mobile: string; name: string; scope: JuryScope; state: string; status: "Active" | "Inactive" | "Invitation pending" }>; pagination: { total: number; totalPages: number } }>(endpoints.jury.adminProfiles, { query: { districtId: filterDistrictId || undefined, page: juryPage, pageSize: juryPageSize, search: juryQuery.trim() || undefined, stateId: filterStateId || undefined, sortBy: jurySortBy, sortDirection: jurySortDirection } }).then((result) => { if (!mounted) return; setJuries(result.juries.map((jury) => ({ ...jury, location: jury.scope === "District" && jury.district ? `${jury.district}, ${jury.state}` : jury.state }))); setJuryTotal(result.pagination.total); setJuryTotalPages(result.pagination.totalPages); }).catch((requestError) => { if (mounted) { setJuries([]); setJuryTotal(0); setJuryTotalPages(1); setError(requestError instanceof Error ? requestError.message : "Unable to load jury profiles."); } }).finally(() => { if (mounted) setIsLoadingJuries(false); }); return () => { mounted = false; }; }, [filterDistrictId, filterStateId, juryPage, juryPageSize, juryQuery, jurySortBy, jurySortDirection]);
+  useEffect(() => { let mounted = true; setIsLoadingJuries(true); apiClient.get<{ juries: Array<{ categories: string[]; categoryCounts?: CategoryCounts[]; district: string | null; email: string; evaluatedCount?: number; onEvaluationCount?: number; recommendedCount?: number; rejectedCount?: number; reviewedCount?: number; totalCount?: number; viewedCount?: number; id: number; mobile: string; name: string; scope: JuryScope; state: string; status: "Active" | "Inactive" | "Invitation pending" }>; pagination: { total: number; totalPages: number }; summary: JurySummary }>(endpoints.jury.adminProfiles, { query: { districtId: filterDistrictId || undefined, page: juryPage, pageSize: juryPageSize, search: juryQuery.trim() || undefined, stateId: filterStateId || undefined, sortBy: jurySortBy, sortDirection: jurySortDirection } }).then((result) => { if (!mounted) return; setJuries(result.juries.map((jury) => ({ ...jury, location: jury.scope === "District" && jury.district ? `${jury.district}, ${jury.state}` : jury.state }))); setJuryTotal(result.pagination.total); setJuryTotalPages(result.pagination.totalPages); setJurySummary(result.summary); }).catch((requestError) => { if (mounted) { setJuries([]); setJuryTotal(0); setJuryTotalPages(1); setJurySummary(null); setError(requestError instanceof Error ? requestError.message : "Unable to load jury profiles."); } }).finally(() => { if (mounted) setIsLoadingJuries(false); }); return () => { mounted = false; }; }, [filterDistrictId, filterStateId, juryPage, juryPageSize, juryQuery, jurySortBy, jurySortDirection, juryReloadKey]);
 
   useEffect(() => { apiClient.get<LookupItem[]>(endpoints.common.states).then((items) => { setStateOptions(items); setState((current) => items.find((item) => item.id === assignedStateId)?.name.en ?? items.find((item) => item.name.en === current)?.name.en ?? items[0]?.name.en ?? ""); }).catch(() => setError("Unable to load states.")); }, [assignedStateId]);
 
@@ -116,7 +118,6 @@ export function AdminJuriesPage() {
   const access = useMemo(() => accessFor(role), [role]);
   const districts = districtOptions.map((item) => item.name.en);
   const canSubmit = Boolean(name.trim() && /^\S+@\S+\.\S+$/.test(email) && mobile.replace(/\D/g, "").length === 10 && categories.length > 0);
-  const pendingCount = juries.filter((jury) => jury.status === "Invitation pending").length;
   const closeForm = () => { setIsFormOpen(false); setSubmitted(false); };
   const toggleCategory = (category: string) => setCategories((current) => current.includes(category) ? current.filter((item) => item !== category) : current.length < maxCategories ? [...current, category] : current);
   const sortJuriesBy = (key: JurySortKey) => { setJuryPage(1); if (jurySortBy === key) { setJurySortDirection((current) => current === "asc" ? "desc" : "asc"); } else { setJurySortBy(key); setJurySortDirection("asc"); } };
@@ -129,12 +130,12 @@ export function AdminJuriesPage() {
     const categoryIds = categories.map((category) => lookups?.challengeCategories.find((item) => item.name.en === category)?.id).filter((id): id is number => Boolean(id));
     if (!stateId || categoryIds.length !== categories.length || (scope === "District" && !districtId)) { setError("The selected location or category is not available. Please refresh the form."); return; }
     setError(""); setIsSubmitting(true);
-    try { await apiClient.post(endpoints.jury.adminProfiles, { fullName: name.trim(), email: email.trim(), mobile: mobile.trim(), scope, stateId, districtId: scope === "District" ? districtId : null, categoryIds }); setJuries((current) => [{ name: name.trim(), email: email.trim(), mobile: mobile.trim(), scope, location: scope === "District" ? `${district}, ${state}` : state, categories, status: "Invitation pending" }, ...current]); setSubmitted(true); } catch (requestError) { setError(requestError instanceof Error ? requestError.message : "Unable to create jury invitation."); } finally { setIsSubmitting(false); }
+    try { await apiClient.post(endpoints.jury.adminProfiles, { fullName: name.trim(), email: email.trim(), mobile: mobile.trim(), scope, stateId, districtId: scope === "District" ? districtId : null, categoryIds }); setJuryPage(1); setJuryReloadKey((current) => current + 1); setSubmitted(true); } catch (requestError) { setError(requestError instanceof Error ? requestError.message : "Unable to create jury invitation."); } finally { setIsSubmitting(false); }
   };
 
   return <AdminShell eyebrow="Create and manage expert jury profiles" title="Jury Management">
-    <section className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
-      {[["Total Juries", String(juries.length), Users, "text-blue-600 bg-blue-50"], ["Active Profiles", String(juries.filter((jury) => jury.status === "Active").length), CheckCircle2, "text-emerald-600 bg-emerald-50"], ["Pending Verification", String(pendingCount), Mail, "text-amber-600 bg-amber-50"], ["Categories Covered", String(new Set(juries.flatMap((jury) => jury.categories)).size), Award, "text-violet-600 bg-violet-50"]].map(([label, value, Icon, colour]) => <div className="flex min-h-28 items-center gap-5 rounded-lg border border-slate-200 bg-white p-5 shadow-sm" key={label as string}><div className={`grid size-14 place-items-center rounded-full ${colour as string}`}><Icon size={26} /></div><div><p className="text-2xl font-black">{value as string}</p><p className="text-sm font-medium text-slate-600">{label as string}</p></div></div>)}
+    <section className="grid gap-4 sm:grid-cols-2 xl:grid-cols-5">
+      {([["Total Juries", jurySummary?.totalJuries, Users, "text-blue-600 bg-blue-50"], ["Active Profiles", jurySummary?.activeProfiles, CheckCircle2, "text-emerald-600 bg-emerald-50"], ["Pending Verification", jurySummary?.pendingVerification, Mail, "text-amber-600 bg-amber-50"], ["Inactive Profiles", jurySummary?.inactiveProfiles, UserX, "text-slate-600 bg-slate-100"], ["Categories Covered", jurySummary?.categoriesCovered, Award, "text-violet-600 bg-violet-50"]] as const).map(([label, value, Icon, colour]) => <div className="flex min-h-28 items-center gap-5 rounded-lg border border-slate-200 bg-white p-5 shadow-sm" key={label}><div className={`grid size-14 place-items-center rounded-full ${colour}`}><Icon size={26} /></div><div><p className="text-2xl font-black">{value === undefined ? "—" : String(value)}</p><p className="text-sm font-medium text-slate-600">{label}</p></div></div>)}
     </section>
 
     <section className="w-full min-w-0 rounded-lg border border-slate-200 bg-white shadow-sm">

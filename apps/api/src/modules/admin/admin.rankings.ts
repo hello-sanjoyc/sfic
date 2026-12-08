@@ -125,13 +125,22 @@ async function getRankings(
                                WHEN 'bihar' THEN 'BI'
                                WHEN 'jharkhand' THEN 'JH'
                            END
-                WHERE e.status = 'auto_submitted'
+                LEFT JOIN public.app_settings district_enabled
+                    ON district_enabled.is_active = TRUE
+                   AND district_enabled.setting_key = 'JURY_DISTRICT_EVALUATION_'
+                        || CASE LOWER(TRIM(js.name_en))
+                               WHEN 'west bengal' THEN 'WB'
+                               WHEN 'bihar' THEN 'BI'
+                               WHEN 'jharkhand' THEN 'JH'
+                           END
+                WHERE (e.level = 'State' OR LOWER(TRIM(district_enabled.setting_value)) = 'true')
+                  AND (e.status = 'auto_submitted'
                    OR (
                         e.status = 'submitted'
                         AND dl.setting_value ~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}'
                         AND CASE WHEN dl.setting_value ~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}'
                                  THEN dl.setting_value::timestamptz <= NOW() END
-                   )
+                   ))
             ),
             scored AS (
                 SELECT pa.id, pa.application_number, pa.state_id, pa.district_id,

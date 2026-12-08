@@ -49,7 +49,7 @@ type JuryApplicationApiItem = {
 type JuryApplicationsResponse = {
   applications: JuryApplicationApiItem[];
   currentEvaluation: { applicationId: number; applicationNumber: string } | null;
-  submission: { deadline: string | null; isClosed: boolean; isOpen: boolean; startDate: string | null };
+  submission: { deadline: string | null; isClosed: boolean; isOpen: boolean; message: string; startDate: string | null };
   pagination: {
     page: number;
     pageSize: number;
@@ -264,7 +264,7 @@ export function JuryApplicationsPage() {
 
   return (
     <JuryShell eyebrow="Applications assigned for your review" title="Applications">
-      {currentEvaluation && (
+      {currentEvaluation && submission?.isOpen && !submission.isClosed && (
         <section className="flex min-w-0 flex-wrap items-center justify-between gap-3 rounded-lg border border-blue-200 bg-blue-50 p-4 text-sm font-semibold text-blue-900">
           <p>
             You have an evaluation in progress ({currentEvaluation.applicationNumber}). Submit it
@@ -278,22 +278,22 @@ export function JuryApplicationsPage() {
           </Link>
         </section>
       )}
-      {submission && (submission.startDate || submission.deadline) && (
+      {submission && (submission.message || submission.startDate || submission.deadline) && (
         <section
           className={`rounded-lg border p-4 text-sm font-semibold ${
             submission.isClosed
               ? "border-rose-200 bg-rose-50 text-rose-800"
-              : !submission.isOpen && submission.startDate
+              : !submission.isOpen
                 ? "border-blue-200 bg-blue-50 text-blue-800"
                 : "border-amber-200 bg-amber-50 text-amber-800"
           }`}
         >
           {submission.isClosed
             ? `The final submission date (${formatDeadline(submission.deadline!)}) has passed. Evaluations can no longer be edited or started.`
-            : !submission.isOpen && submission.startDate
-              ? `Evaluation period opens on ${formatDeadline(submission.startDate)}.${submission.deadline ? ` Final submission deadline: ${formatDeadline(submission.deadline)}.` : ""}`
+            : !submission.isOpen
+              ? `${submission.message}${submission.startDate ? ` Evaluation period opens on ${formatDeadline(submission.startDate)}.` : ""}${submission.deadline ? ` Final submission deadline: ${formatDeadline(submission.deadline)}.` : ""}`
               : submission.deadline
-                ? `Final submission deadline: ${formatDeadline(submission.deadline)}. Evaluations not submitted by then are submitted automatically.`
+                ? `Final submission deadline: ${formatDeadline(submission.deadline)}. All assigned evaluations must be completed and submitted by this deadline.`
                 : null}
         </section>
       )}
@@ -392,11 +392,11 @@ export function JuryApplicationsPage() {
                         Locked
                       </span>
                     ) : (
-                      <Link className="inline-flex items-center justify-center gap-1 text-sm font-bold text-blue-600" href={applicationActionHref(application.id, application.evaluationStatus, submission?.isClosed)}>
+                      <Link className="inline-flex items-center justify-center gap-1 text-sm font-bold text-blue-600" href={applicationActionHref(application.id, application.evaluationStatus, !submission?.isOpen || submission?.isClosed)}>
                         <ApplicationActionContent
                           evaluationStatus={application.evaluationStatus}
                           iconSize={18}
-                          isClosed={submission?.isClosed}
+                          isClosed={!submission?.isOpen || submission?.isClosed}
                         />
                       </Link>
                     )}
@@ -444,12 +444,12 @@ export function JuryApplicationsPage() {
               {application.evaluationStatus === "locked" ? (
                 <p className="text-sm font-semibold text-slate-500">{lockedMessage}</p>
               ) : (
-                <Link className="inline-flex min-h-10 items-center gap-1 self-start text-sm font-bold text-blue-600" href={applicationActionHref(application.id, application.evaluationStatus, submission?.isClosed)}>
+                <Link className="inline-flex min-h-10 items-center gap-1 self-start text-sm font-bold text-blue-600" href={applicationActionHref(application.id, application.evaluationStatus, !submission?.isOpen || submission?.isClosed)}>
                   <ApplicationActionContent
                     continueLabel="Continue evaluation"
                     evaluationStatus={application.evaluationStatus}
                     iconSize={20}
-                    isClosed={submission?.isClosed}
+                    isClosed={!submission?.isOpen || submission?.isClosed}
                   />
                 </Link>
               )}

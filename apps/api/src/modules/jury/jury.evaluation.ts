@@ -3,6 +3,8 @@ import { sendError, sendSuccess } from "../common/api-response.js";
 import type { AuthenticatedJuryRequest } from "./jury-auth.js";
 import { JURY_SCOPE_SQL, loadJuryScope, type Pool } from "./jury.dashboard.js";
 import { auditService } from "../audit/audit.service.js";
+import { autoSubmitExpiredConclaveEvaluations, getDistrictJuryDeadline } from "../conclave/conclave.service.js";
+import { isDistrictEvaluationEnabled, juryStateCode } from "../common/jury-stage.js";
 
 // Do not name a criterion "prototype", "constructor" or "__proto__": axios
 // silently drops those keys from request bodies.
@@ -27,11 +29,7 @@ export type LoadedJuryScope = NonNullable<
 >;
 type Level = "District" | "State";
 
-const STATE_CODES: Record<string, string> = {
-    bihar: "BI",
-    jharkhand: "JH",
-    "west bengal": "WB",
-};
+const STATE_CODES: Record<string, string> = { bihar: "BI", jharkhand: "JH", "west bengal": "WB" };
 
 type EvaluationRow = {
     comments: string | null;
@@ -45,14 +43,14 @@ type EvaluationRow = {
 };
 
 function submitDateKey(level: Level, stateName: string) {
-    const code = STATE_CODES[stateName.trim().toLowerCase()];
+    const code = juryStateCode(stateName);
     if (!code) return null;
 
     return `JURY_${level === "District" ? "DISTRICT" : "STATE"}_EVALUATION_SUBMIT_DATE_${code}`;
 }
 
 function startDateKey(level: Level, stateName: string) {
-    const code = STATE_CODES[stateName.trim().toLowerCase()];
+    const code = juryStateCode(stateName);
     if (!code) return null;
 
     return `JURY_${level === "District" ? "DISTRICT" : "STATE"}_EVALUATION_START_DATE_${code}`;
@@ -68,12 +66,14 @@ function parseDeadline(value: string | undefined) {
 
 type LevelDates = { start: Date | null; submit: Date | null };
 
-async function loadDeadlines(pg: Pool, stateName: string): Promise<Record<Level, LevelDates>> {
+async function loadDeadlines(pg: Pool, stateName: string, districtId: number | null): Promise<{ dates: Record<Level, LevelDates>; districtEnabled: boolean }> {
+    const code = juryStateCode(stateName);
     const levels: Level[] = ["District", "State"];
     const keys = levels.flatMap((level) => [
         startDateKey(level, stateName),
         submitDateKey(level, stateName),
     ]);
+    if (code) keys.push(`JURY_DISTRICT_EVALUATION_${code}`);
     const result = await pg.query<{ setting_key: string; setting_value: string }>(
         `SELECT setting_key, setting_value
          FROM public.app_settings
@@ -83,24 +83,31 @@ async function loadDeadlines(pg: Pool, stateName: string): Promise<Record<Level,
     const values = new Map(
         result.rows.map((row) => [row.setting_key, row.setting_value]),
     );
+    const districtEnabled = Boolean(code && isDistrictEvaluationEnabled(Object.fromEntries(values), code));
+    const districtDeadline = districtEnabled && districtId ? await getDistrictJuryDeadline(pg, districtId) : null;
+    const stateDistrictDeadline = parseDeadline(values.get(submitDateKey("District", stateName) ?? ""));
+    const stateJuryDeadline = parseDeadline(values.get(submitDateKey("State", stateName) ?? ""));
 
     return {
-        District: {
-            start: parseDeadline(values.get(startDateKey("District", stateName) ?? "")),
-            submit: parseDeadline(values.get(submitDateKey("District", stateName) ?? "")),
-        },
-        State: {
-            start: parseDeadline(values.get(startDateKey("State", stateName) ?? "")),
-            submit: parseDeadline(values.get(submitDateKey("State", stateName) ?? "")),
+        districtEnabled,
+        dates: {
+            District: {
+                start: parseDeadline(values.get(startDateKey("District", stateName) ?? "")),
+                submit: districtDeadline ?? stateDistrictDeadline,
+            },
+            State: {
+                start: parseDeadline(values.get(startDateKey("State", stateName) ?? "")),
+                submit: stateJuryDeadline,
+            },
         },
     };
 }
 
-// Applications whose jury never pressed final submit are submitted
-// automatically once the deadline for their state and level has passed.
-// Pass excludeJuryId to spare the requesting jury member's own in-progress
-// evaluation so they can still submit it themselves within this request.
-export async function autoSubmitExpiredEvaluations(pg: Pool, excludeJuryId?: number) {
+// Finalize in-progress evaluations after their effective submission deadline.
+// District Conclave settings take precedence over the state's district-evaluation deadline.
+export async function autoSubmitExpiredEvaluations(pg: Pool) {
+    await autoSubmitExpiredConclaveEvaluations(pg);
+
     const result = await pg.query<{ setting_key: string; setting_value: string }>(
         `SELECT setting_key, setting_value
          FROM public.app_settings
@@ -140,12 +147,15 @@ export async function autoSubmitExpiredEvaluations(pg: Pool, excludeJuryId?: num
          JOIN public.states st ON st.id = jp.state_id
          WHERE jp.id = e.jury_profile_id
            AND e.status = 'in_progress'
-           AND ($3::int IS NULL OR jp.id <> $3)
            AND (
-                (e.level = 'District' AND LOWER(TRIM(st.name_en)) = ANY($1::text[]))
+                (e.level = 'District' AND LOWER(TRIM(st.name_en)) = ANY($1::text[])
+                 AND NOT EXISTS (
+                    SELECT 1 FROM public.conclave_settings cs
+                    WHERE cs.scope_type = 'district' AND cs.is_active = TRUE AND cs.district_id = jp.district_id
+                 ))
                 OR (e.level = 'State' AND LOWER(TRIM(st.name_en)) = ANY($2::text[]))
            )`,
-        [expired.District, expired.State, excludeJuryId ?? null],
+        [expired.District, expired.State],
     );
 }
 
@@ -158,19 +168,30 @@ export type JuryAccess = {
     startDate: Date | null;
 };
 
-// District juries can evaluate only within the start–submit window for their state.
-// State juries can start only after the district submit date has passed.
+// District juries use their Conclave deadline, or the state's district-evaluation deadline if unset.
+// State juries wait for district screening only where it is enabled.
 export async function getJuryAccess(
     pg: Pool,
     loaded: LoadedJuryScope,
 ): Promise<JuryAccess> {
     const level = loaded.jury.scope;
-    const dates = await loadDeadlines(pg, loaded.jury.state_name);
+    const { dates, districtEnabled } = await loadDeadlines(pg, loaded.jury.state_name,
+        loaded.jury.district_id ? Number(loaded.jury.district_id) : null);
     const levelDates = dates[level];
     const now = Date.now();
     const isSubmissionClosed = Boolean(levelDates.submit && levelDates.submit.getTime() <= now);
 
     if (level === "District") {
+        if (!districtEnabled) {
+            return {
+                deadline: null,
+                isOpen: false,
+                isSubmissionClosed: false,
+                level,
+                message: "District level jury evaluation is not enabled for this state.",
+                startDate: null,
+            };
+        }
         const startDate = levelDates.start;
         if (startDate && startDate.getTime() > now) {
             return {
@@ -185,7 +206,7 @@ export async function getJuryAccess(
     }
 
     if (level === "State") {
-        const districtDone = Boolean(
+        const districtDone = !districtEnabled || Boolean(
             dates.District.submit && dates.District.submit.getTime() <= now,
         );
 
@@ -200,9 +221,19 @@ export async function getJuryAccess(
                 startDate: levelDates.start,
             };
         }
+        if (districtEnabled && levelDates.start && levelDates.start.getTime() > now) {
+            return {
+                deadline: levelDates.submit,
+                isOpen: false,
+                isSubmissionClosed,
+                level,
+                message: "State level evaluation has not started yet.",
+                startDate: levelDates.start,
+            };
+        }
     }
 
-    return { deadline: levelDates.submit, isOpen: true, isSubmissionClosed, level, message: "", startDate: levelDates.start };
+    return { deadline: levelDates.submit, isOpen: true, isSubmissionClosed, level, message: "", startDate: level === "State" && !districtEnabled ? null : levelDates.start };
 }
 
 export const LOCKED_MESSAGE =
@@ -328,7 +359,7 @@ async function prepare(
         (request as unknown as AuthenticatedJuryRequest).jury.sub,
     );
 
-    await autoSubmitExpiredEvaluations(pg, juryId);
+    await autoSubmitExpiredEvaluations(pg);
     const loaded = await loadJuryScope(pg, juryId);
 
     if (!loaded) {
@@ -446,9 +477,10 @@ async function startEvaluation(
         try {
             await pg.query(
                 `INSERT INTO public.jury_evaluations (application_id, jury_profile_id, level)
-                 VALUES ($1, $2, $3)
+                 SELECT $1, $2, $3
+                 WHERE $4::timestamptz IS NULL OR NOW() < $4::timestamptz
                  ON CONFLICT (application_id, level) DO NOTHING`,
-                [applicationId, juryId, access.level],
+                [applicationId, juryId, access.level, access.deadline],
             );
         } catch (error) {
             // Another application of this jury member was opened at the same time.
@@ -463,6 +495,13 @@ async function startEvaluation(
         }
 
         evaluation = await readEvaluation(pg, applicationId, access.level);
+
+        if (!evaluation && access.deadline && access.deadline.getTime() <= Date.now()) {
+            return sendError(request, reply, {
+                message: "The jury evaluation deadline has passed.",
+                statusCode: 409,
+            });
+        }
 
         if (evaluation && Number(evaluation.jury_profile_id) === juryId) {
             await auditService.recordRichAuditEntry(request, pg, {
@@ -539,7 +578,7 @@ function validateDraft(body: SaveBody | undefined) {
         recommendation !== null &&
         !(RECOMMENDATIONS as readonly string[]).includes(recommendation)
     ) {
-        return { error: "Choose Qualified for next round, Not qualified or Under review." };
+        return { error: "Choose Eligible for shortlisting or Not eligible and rejected." };
     }
 
     return { comments, recommendation, scores };
@@ -551,31 +590,18 @@ type Draft = {
     scores: Array<[string, number]>;
 };
 
-// A total below 50 is always Reject, and Reject is not allowed from 50 up.
-// Only applies once every criterion has a score.
-function applyRecommendationRule(draft: Draft): { draft: Draft } | { error: string } {
+// A complete score determines the recommendation, regardless of the submitted value.
+export function applyRecommendationRule(draft: Draft): { draft: Draft } {
     if (draft.scores.length !== EVALUATION_CRITERIA.length) return { draft };
 
-    const total = draft.scores.reduce((sum, [, score]) => sum + score, 0);
-
-    if (total < 50) {
-        return { draft: { ...draft, recommendation: "Reject" } };
-    }
-
-    if (draft.recommendation === "Reject") {
-        return {
-            error: "Not qualified is not allowed when the total score is 50 or above.",
-        };
-    }
-
-    return { draft };
+    const total = Math.round(draft.scores.reduce((sum, [, score]) => sum + score, 0) * 100) / 100;
+    return { draft: { ...draft, recommendation: total >= 50 ? "Recommend" : "Reject" } };
 }
 
 async function ownOpenEvaluation(
     context: Context,
     request: FastifyRequest<{ Params: Params }>,
     reply: FastifyReply,
-    options: { allowAfterDeadline?: boolean } = {},
 ) {
     const evaluation = await readEvaluation(
         context.pg,
@@ -604,8 +630,7 @@ async function ownOpenEvaluation(
         return null;
     }
 
-    // After the deadline, only a final submit is allowed — not further draft saves.
-    if (context.access.isSubmissionClosed && !options.allowAfterDeadline) {
+    if (context.access.isSubmissionClosed) {
         sendError(request, reply, {
             message: "The submission date has passed, so this evaluation is locked and can no longer be edited.",
             statusCode: 409,
@@ -643,7 +668,7 @@ async function saveDraft(
             );
         }
 
-        await client.query(
+        const updated = await client.query<{ id: string }>(
             `UPDATE public.jury_evaluations
              SET comments = $2,
                  recommendation = $3,
@@ -652,9 +677,15 @@ async function saveDraft(
                     WHERE evaluation_id = $1
                  ), 0),
                  updated_at = NOW()
-             WHERE id = $1`,
-            [evaluationId, draft.comments || null, draft.recommendation],
+             WHERE id = $1
+               AND ($4::timestamptz IS NULL OR NOW() < $4::timestamptz)
+             RETURNING id::text`,
+            [evaluationId, draft.comments || null, draft.recommendation, context.access.deadline],
         );
+        if (updated.rows.length === 0) {
+            await client.query("ROLLBACK");
+            return false;
+        }
         await client.query("COMMIT");
     } catch (error) {
         await client.query("ROLLBACK").catch(() => undefined);
@@ -663,7 +694,7 @@ async function saveDraft(
         client.release();
     }
 
-    return context;
+    return true;
 }
 
 async function updateEvaluation(
@@ -678,12 +709,7 @@ async function updateEvaluation(
         return sendError(request, reply, { message: validated.error, statusCode: 400 });
     }
 
-    const ruled = applyRecommendationRule(validated);
-    if ("error" in ruled) {
-        return sendError(request, reply, { message: ruled.error, statusCode: 400 });
-    }
-
-    const draft = ruled.draft;
+    const draft = applyRecommendationRule(validated).draft;
     const evaluation = await ownOpenEvaluation(context, request, reply);
     if (!evaluation) return reply;
 
@@ -715,7 +741,9 @@ async function updateEvaluation(
             ? await buildScoreChanges(context.pg, evaluation, draft)
             : null;
 
-    await saveDraft(context, evaluation.id, draft, request);
+    if (!(await saveDraft(context, evaluation.id, draft, request))) {
+        return sendError(request, reply, { message: "The jury evaluation deadline has passed.", statusCode: 409 });
+    }
 
     const saved = await readEvaluation(
         context.pg,
@@ -780,12 +808,7 @@ async function submitEvaluation(
         });
     }
 
-    const ruled = applyRecommendationRule(validated);
-    if ("error" in ruled) {
-        return sendError(request, reply, { message: ruled.error, statusCode: 400 });
-    }
-
-    const draft = ruled.draft;
+    const draft = applyRecommendationRule(validated).draft;
     if (!draft.recommendation) {
         return sendError(request, reply, {
             message: "Choose a jury recommendation before submitting.",
@@ -793,16 +816,32 @@ async function submitEvaluation(
         });
     }
 
-    const evaluation = await ownOpenEvaluation(context, request, reply, { allowAfterDeadline: true });
+    const evaluation = await ownOpenEvaluation(context, request, reply);
     if (!evaluation) return reply;
 
-    await saveDraft(context, evaluation.id, draft, request);
-    await context.pg.query(
+    if (!(await saveDraft(context, evaluation.id, draft, request))) {
+        return sendError(request, reply, { message: "The jury evaluation deadline has passed.", statusCode: 409 });
+    }
+    const submitted = await context.pg.query<{ id: string }>(
         `UPDATE public.jury_evaluations
          SET status = 'submitted', submitted_at = NOW(), updated_at = NOW()
-         WHERE id = $1 AND status = 'in_progress'`,
-        [evaluation.id],
+         WHERE id = $1 AND status = 'in_progress'
+           AND ($2::timestamptz IS NULL OR NOW() < $2::timestamptz)
+         RETURNING id::text`,
+        [evaluation.id, context.access.deadline],
     );
+    if (submitted.rows.length === 0 && evaluation.status === "in_progress") {
+        return sendError(request, reply, { message: "The jury evaluation deadline has passed.", statusCode: 409 });
+    }
+    if (evaluation.status === "submitted" && context.access.deadline) {
+        const deadlineOpen = await context.pg.query<{ open: boolean }>(
+            `SELECT NOW() < $1::timestamptz AS open`,
+            [context.access.deadline],
+        );
+        if (!deadlineOpen.rows[0]?.open) {
+            return sendError(request, reply, { message: "The jury evaluation deadline has passed.", statusCode: 409 });
+        }
+    }
 
     const saved = await readEvaluation(
         context.pg,

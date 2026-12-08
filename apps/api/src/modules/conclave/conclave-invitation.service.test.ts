@@ -1,0 +1,45 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import type { DatabasePool } from "../admin/admin.service.js";
+import { getAlreadySentConclaveApplications, getConclaveInvitationMode, getConclaveInvitationStatus } from "./conclave-invitation.service.js";
+import { createConclaveInvitationEmail, createTestInvitationEmail, TEST_INVITATION_RECIPIENT } from "./conclave-test-invitation.js";
+
+test("Conclave invitation mode is real only for an active true setting", async () => {
+    let value: string | null = null;
+    const pg = { async query(sql: string) {
+        assert.match(sql, /is_active = TRUE/);
+        return { rows: value === null ? [] : [{ setting_value: value }] };
+    } } as unknown as DatabasePool;
+    assert.equal(await getConclaveInvitationMode(pg), "test");
+    value = "false";
+    assert.equal(await getConclaveInvitationMode(pg), "test");
+    value = " TRUE ";
+    assert.equal(await getConclaveInvitationMode(pg), "real");
+});
+
+test("test invitations target only the test mailbox; real invitation email targets its participant", () => {
+    const input = { subject: "Conclave invitation", message: "Please attend.", scope: "State" as const };
+    assert.equal(createTestInvitationEmail(input).to, TEST_INVITATION_RECIPIENT);
+    const participant = createConclaveInvitationEmail({ ...input, to: "participant@example.com" });
+    assert.equal(participant.to, "participant@example.com");
+    assert.equal(participant.subject, input.subject);
+});
+
+test("real invitation history counts unique delivered applicants and supports retry", async () => {
+    const pg = { async query(sql: string, values: readonly unknown[]) {
+        if (sql.includes("ORDER BY sent_at DESC")) return { rows: [{ id: "14", delivery_mode: "real", test_recipient: null,
+            subject: "Invitation", message_body: "Attend", sent_at: new Date("2026-12-07T00:00:00Z") }] };
+        if (sql.includes("BOOL_OR")) {
+            assert.deepEqual(values, [3, "Invitation", "Attend", "state"]);
+            return { rows: [{ application_number: "APP-1", delivered: true }, { application_number: "APP-2", delivered: false }] };
+        }
+        if (sql.includes("SELECT DISTINCT")) return { rows: [{ application_number: "APP-1" }] };
+        throw new Error("Unexpected query");
+    } } as unknown as DatabasePool;
+    const status = await getConclaveInvitationStatus(pg, "state", 3);
+    assert.equal(status?.deliveryMode, "real");
+    assert.equal(status?.deliveredCount, 1);
+    assert.equal(status?.notDeliveredCount, 1);
+    const sent = await getAlreadySentConclaveApplications(pg, "state", 3, "Invitation", "Attend", ["APP-1", "APP-2"]);
+    assert.deepEqual([...sent], ["APP-1"]);
+});

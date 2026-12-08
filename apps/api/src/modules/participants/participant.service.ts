@@ -2,6 +2,7 @@ import { createHash, randomBytes, scryptSync, timingSafeEqual } from "node:crypt
 import type { PoolClient, QueryResultRow } from "pg";
 import { getApiContent } from "../../content/index.js";
 import { emailService } from "../email/email.service.js";
+import { juryEvaluationStartDate, juryStateCode } from "../common/jury-stage.js";
 import { createParticipantJwt } from "./participant-auth.js";
 import type {
     GetParticipantApplicationInput,
@@ -1625,7 +1626,7 @@ async function assertApplicationEditable(
         throw new ParticipantRuleError(registrationEndedMessage, 403);
     }
 
-    // Block editing once the district evaluation window has opened for this application's state.
+    // Block editing once the enabled jury evaluation window has opened.
     const stateRow = await client.query<{ state_name: string }>(
         `SELECT LOWER(TRIM(st.name_en)) AS state_name
          FROM public.participant_applications pa
@@ -1636,16 +1637,11 @@ async function assertApplicationEditable(
     );
     const stateName = stateRow.rows[0]?.state_name;
     if (stateName) {
-        const stateCodes: Record<string, string> = { bihar: "BI", jharkhand: "JH", "west bengal": "WB" };
-        const code = stateCodes[stateName];
+        const code = juryStateCode(stateName);
         if (code) {
-            const startKey = `JURY_DISTRICT_EVALUATION_START_DATE_${code}`;
-            const startValue = settings[startKey];
-            if (startValue?.trim()) {
-                const startDate = new Date(startValue.trim());
-                if (!Number.isNaN(startDate.getTime()) && startDate.getTime() <= Date.now()) {
-                    throw new ParticipantRuleError(underEvaluationMessage, 403);
-                }
+            const startDate = juryEvaluationStartDate(settings, code);
+            if (startDate && startDate.getTime() <= Date.now()) {
+                throw new ParticipantRuleError(underEvaluationMessage, 403);
             }
         }
     }
@@ -2965,21 +2961,15 @@ async function getApplication(
     const { evaluationStarted, stateNameForLock, districtEvaluationStatus, ...application } = row;
     const settings = await getApplicationSettings(pg as unknown as PoolClient);
 
-    const stateCodes: Record<string, string> = { bihar: "BI", jharkhand: "JH", "west bengal": "WB" };
-    const stateCode = stateCodes[stateNameForLock as string ?? ""] ?? null;
-    const districtStartKey = stateCode ? `JURY_DISTRICT_EVALUATION_START_DATE_${stateCode}` : null;
-    const districtStartValue = districtStartKey ? settings[districtStartKey] : undefined;
-    let districtEvalStarted = false;
-    if (districtStartValue?.trim()) {
-        const d = new Date(districtStartValue.trim());
-        districtEvalStarted = !Number.isNaN(d.getTime()) && d.getTime() <= Date.now();
-    }
+    const stateCode = juryStateCode(stateNameForLock as string ?? "");
+    const juryStartDate = stateCode ? juryEvaluationStartDate(settings, stateCode) : null;
+    const juryEvaluationStarted = Boolean(juryStartDate && juryStartDate.getTime() <= Date.now());
 
     return {
         application: {
             ...application,
             districtEvaluationStatus: (districtEvaluationStatus === "On Evaluation" || districtEvaluationStatus === "Evaluated" ? districtEvaluationStatus : null),
-            isLocked: Boolean(evaluationStarted) || districtEvalStarted || isRegistrationEnded(settings),
+            isLocked: Boolean(evaluationStarted) || juryEvaluationStarted || isRegistrationEnded(settings),
         },
     };
 }

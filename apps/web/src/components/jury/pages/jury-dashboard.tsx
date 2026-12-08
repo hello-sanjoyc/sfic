@@ -123,9 +123,8 @@ const categoryColumns: Array<{ key: keyof CategoryCountRow; label: string }> = [
   { key: "viewed", label: "Viewed" },
   { key: "onEvaluation", label: "On Evaluation" },
   { key: "evaluated", label: "Evaluated" },
-  { key: "recommended", label: "Qualified for next round" },
-  { key: "reviewed", label: "Under review" },
-  { key: "rejected", label: "Not qualified" },
+  { key: "recommended", label: "Eligible for shortlisting" },
+  { key: "rejected", label: "Not eligible and rejected" },
 ];
 
 function CategoryCountTable({ rows }: { rows: CategoryCountRow[] }) {

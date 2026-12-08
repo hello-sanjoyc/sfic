@@ -511,10 +511,30 @@ async function getDashboardCounts(
     const pg = requireDatabase(request, reply);
     if (!pg) return reply;
 
+    const query = request.query as { districtId?: string; stateId?: string };
+    const filterStateId = query.stateId ? Number(query.stateId) : undefined;
+    const filterDistrictId = query.districtId
+        ? Number(query.districtId)
+        : undefined;
+    const validFilterStateId =
+        filterStateId !== undefined &&
+        Number.isFinite(filterStateId) &&
+        filterStateId > 0
+            ? filterStateId
+            : undefined;
+    const validFilterDistrictId =
+        filterDistrictId !== undefined &&
+        Number.isFinite(filterDistrictId) &&
+        filterDistrictId > 0
+            ? filterDistrictId
+            : undefined;
+
     try {
         const result = await adminService.getDashboardCounts(
             pg,
             getAdminAccess(request),
+            validFilterStateId,
+            validFilterDistrictId,
         );
 
         return sendSuccess(request, reply, {
@@ -2665,6 +2685,7 @@ async function getDashboardJuryCategoryEvaluation(
             stateId?: string;
             categoryKey?: string;
             districtId?: string;
+            level?: string;
         };
     }>,
     reply: FastifyReply,
@@ -2693,6 +2714,9 @@ async function getDashboardJuryCategoryEvaluation(
             getAdminAccess(request),
             Number.isFinite(districtId) && districtId! > 0
                 ? districtId
+                : undefined,
+            request.query.level === "State" || request.query.level === "District"
+                ? request.query.level
                 : undefined,
         );
 
