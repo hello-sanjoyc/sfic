@@ -9,7 +9,7 @@ test("Region results combine District and State selections into one rank list", 
         async query(sql: string) {
             statements.push(sql);
             if (sql.includes("REGION_CONCLAVE_FULLMARKS")) return { rows: [{ setting_value: "100" }] };
-            return { rows: [{ application_number: "APP-1", applicant_name: "Applicant", phone: null, email: null,
+            return { rows: [{ application_number: "APP-1", applicant_name: "Applicant", district_name: "Bhagalpur", state_name: "Bihar", phone: null, email: null,
                 challenge_category: "Innovation", conclave_mark: "75.50", conclave_rank: 1 }] };
         },
     } as unknown as DatabasePool;
@@ -17,8 +17,13 @@ test("Region results combine District and State selections into one rank list", 
     assert.equal(result.candidates.length, 1);
     assert.equal(result.fullMarks, 100);
     assert.equal(result.candidates[0]?.conclaveMark, 75.5);
+    assert.equal(result.candidates[0]?.districtName, "Bhagalpur");
+    assert.equal(result.candidates[0]?.stateName, "Bihar");
     const candidatesQuery = statements.find((sql) => sql.includes("DISTINCT ON (shortlisted.application_id)"));
+    assert.ok(candidatesQuery?.includes("district.name_en AS district_name, state.name_en AS state_name"));
     assert.ok(candidatesQuery?.includes("shortlisted.region_shortlisted_at IS NOT NULL"));
+    assert.ok(candidatesQuery?.includes("UPPER(TRIM(category.code)) = 'OPEN'"));
+    assert.ok(candidatesQuery?.includes("IS_JUNIOR_ALLOWED_FOR_REGIONAL_CONCLAVE"));
     assert.ok(!candidatesQuery?.includes("PARTITION BY UPPER(TRIM(category.code))"));
 });
 

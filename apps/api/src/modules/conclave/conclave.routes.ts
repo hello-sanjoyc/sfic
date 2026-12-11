@@ -30,6 +30,7 @@ export const conclaveRoutes: FastifyPluginAsync = async (app) => {
     app.put<{ Params: { districtId: string }; Body: unknown }>("/districts/:districtId/results/marks", conclaveController.saveDistrictResultMarks);
     app.post<{ Params: { districtId: string } }>("/districts/:districtId/results/ranks", conclaveController.generateDistrictResultRanks);
     app.put<{ Params: { districtId: string }; Body: unknown }>("/districts/:districtId/results/region-shortlist", conclaveController.confirmDistrictRegionSelection);
+    app.put<{ Params: { districtId: string }; Body: unknown }>("/districts/:districtId/results/state-shortlist", conclaveController.confirmDistrictStateSelection);
     app.get<{ Params: { districtId: string; category: string } }>("/districts/:districtId/rank-lists/:category/pdf", conclaveController.downloadRankList);
     app.get<{ Params: { districtId: string } }>("/districts/:districtId/evaluation-status", conclaveController.getEvaluationStatus);
     app.post<{ Params: { districtId: string }; Body: unknown }>("/districts/:districtId/invitations/test", conclaveController.sendTestInvitation);

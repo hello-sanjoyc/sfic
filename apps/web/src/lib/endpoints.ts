@@ -66,6 +66,8 @@ export const endpoints = {
             `${api}/conclave/districts/${districtId}/results/ranks`,
         districtRegionShortlist: (districtId: string | number) =>
             `${api}/conclave/districts/${districtId}/results/region-shortlist`,
+        districtStateShortlist: (districtId: string | number) =>
+            `${api}/conclave/districts/${districtId}/results/state-shortlist`,
         districtRankListPdf: (districtId: string | number, category: "junior" | "open") =>
             `${api}/conclave/districts/${districtId}/rank-lists/${category}/pdf`,
         districtTestInvitation: (districtId: string | number) =>

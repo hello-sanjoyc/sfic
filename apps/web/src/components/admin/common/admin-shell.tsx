@@ -178,6 +178,8 @@ export function AdminShell({
   const [isSessionChecked, setIsSessionChecked] = useState(false);
   const [isNavOpen, setIsNavOpen] = useState(false);
   const [hasEligibleStateConclave, setHasEligibleStateConclave] = useState<boolean | null>(null);
+  const [hasEligibleDistrictConclave, setHasEligibleDistrictConclave] = useState<boolean | null>(null);
+  const [unsupportedConclaveStates, setUnsupportedConclaveStates] = useState<string[]>([]);
 
   useEffect(() => {
     const session = parseSession(localStorage.getItem(AUTH_STORAGE_KEY));
@@ -237,20 +239,30 @@ export function AdminShell({
   useEffect(() => {
     if (!isSessionChecked) return;
     const role = normalizeAdminRole(admin.role);
-    if (!["SUPERADMIN", "ADMIN_REGION", "REGION_ADMIN", "ADMIN_STATE", "STATE_ADMIN"].includes(role)) {
+    if (!["SUPERADMIN", "ADMIN_REGION", "REGION_ADMIN", "ADMIN_STATE", "STATE_ADMIN", "ADMIN_DISTRICT", "DISTRICT_ADMIN"].includes(role)) {
       setHasEligibleStateConclave(null);
+      setHasEligibleDistrictConclave(null);
+      setUnsupportedConclaveStates([]);
       return;
     }
 
     let active = true;
     setHasEligibleStateConclave(null);
-    void apiClient.get<{ states: Array<{ id: number; name: string }> }>(endpoints.conclave.eligibleStates)
-      .then(({ states }) => {
-        if (active) setHasEligibleStateConclave(states.length > 0);
+    setHasEligibleDistrictConclave(null);
+    setUnsupportedConclaveStates([]);
+    if (!["ADMIN_DISTRICT", "DISTRICT_ADMIN"].includes(role)) {
+      void apiClient.get<{ states: Array<{ id: number; name: string }> }>(endpoints.conclave.eligibleStates)
+        .then(({ states }) => { if (active) setHasEligibleStateConclave(states.length > 0); })
+        .catch(() => { if (active) setHasEligibleStateConclave(null); });
+    }
+    void apiClient.get<{ states: Array<{ id: number; name: string }>; unsupportedStates?: Array<{ id: number; name: string }> }>(endpoints.conclave.eligibleDistrictStates)
+      .then(({ states, unsupportedStates }) => {
+        if (active) {
+          setHasEligibleDistrictConclave(states.length > 0);
+          setUnsupportedConclaveStates((unsupportedStates ?? []).map((state) => state.name));
+        }
       })
-      .catch(() => {
-        if (active) setHasEligibleStateConclave(null);
-      });
+      .catch(() => { if (active) setHasEligibleDistrictConclave(null); });
     return () => { active = false; };
   }, [admin.role, isSessionChecked, pathname]);
 
@@ -263,10 +275,8 @@ export function AdminShell({
     }
     if (label === "District Conclave") {
       const role = normalizeAdminRole(admin.role);
-      if (role === "ADMIN_STATE" || role === "STATE_ADMIN") {
-        return hasEligibleStateConclave === false;
-      }
-      return ["SUPERADMIN", "ADMIN_REGION", "REGION_ADMIN", "ADMIN_DISTRICT", "DISTRICT_ADMIN"].includes(role);
+      return hasEligibleDistrictConclave === true &&
+        ["SUPERADMIN", "ADMIN_REGION", "REGION_ADMIN", "ADMIN_STATE", "STATE_ADMIN", "ADMIN_DISTRICT", "DISTRICT_ADMIN"].includes(role);
     }
     if (label === "Email Notification" || label === "Audit Trail") {
       return normalizeAdminRole(admin.role) === "SUPERADMIN";
@@ -470,6 +480,11 @@ export function AdminShell({
           </header>
 
           <div className="grid gap-4 p-4 md:p-7">
+            {unsupportedConclaveStates.length > 0 && <p className="rounded-lg border border-amber-300 bg-amber-50 p-4 text-sm font-semibold text-amber-900" role="alert">
+              Enable either the District Conclave or State Conclave for {unsupportedConclaveStates.join(", ")} before advancing participants. {hasAccess(admin.settingsAccess) && normalizeAdminRole(admin.role) !== "ADMIN_REGION"
+                ? <Link className="underline" href="/admin/settings/configuration">Open Settings</Link>
+                : "Ask a settings administrator to update the Conclave flags."}
+            </p>}
             {children}
             <div className="rounded-lg border border-blue-100 bg-white p-4 text-sm text-slate-600 shadow-sm lg:hidden">
               <ShieldCheck className="mr-2 inline text-blue-600" size={18} />

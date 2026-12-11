@@ -2,6 +2,7 @@ type Category = "JUNIOR" | "OPEN";
 type PdfRankCard = {
     applicationNumber: string;
     applicantName: string;
+    location?: string | null;
     challengeCategory: string | null;
     phone: string | null;
     email: string | null;
@@ -14,8 +15,10 @@ const pageHeight = 595.92;
 const margin = 40;
 const contentWidth = pageWidth - margin * 2;
 const columns = [38, 50, 120, 150, 180, 160, contentWidth - 698];
+const districtColumns = [38, 50, 120, 120, 210, 160, contentWidth - 698];
 const labels = ["Sl #", "Rank #", "Application Number", "Applicant's Name", "Challenge Category", "Phone / Email", "Score"];
 const resultColumns = [38, 72, 110, 145, 175, 145, contentWidth - 685];
+const districtResultColumns = [38, 72, 110, 115, 205, 145, contentWidth - 685];
 const resultLabels = ["Sl #", "Conclave rank", "Application Number", "Applicant's Name", "Challenge Category", "Phone / Email"];
 const navy = "0.04 0.12 0.23";
 const muted = "0.29 0.36 0.46";
@@ -47,9 +50,15 @@ function line(y: number) {
     return `${border} RG ${margin} ${y} m ${pageWidth - margin} ${y} l S`;
 }
 
-function tableHeader(y: number, result: boolean, fullMarks: number) {
+function tableWidths(result: boolean, scope?: "District" | "State" | "Region") {
+    return scope === "State" || scope === "Region"
+        ? result ? resultColumns : columns
+        : result ? districtResultColumns : districtColumns;
+}
+
+function tableHeader(y: number, result: boolean, fullMarks: number, scope?: "District" | "State" | "Region") {
     const ops = [`${panel} rg ${margin} ${y - 28} ${contentWidth} 28 re f`, line(y - 28)];
-    const widths = result ? resultColumns : columns;
+    const widths = tableWidths(result, scope);
     const headings = result ? [...resultLabels, `Marks / ${fullMarks}`] : labels;
     let x = margin;
     headings.forEach((label, index) => {
@@ -59,11 +68,12 @@ function tableHeader(y: number, result: boolean, fullMarks: number) {
     return ops;
 }
 
-function row(card: PdfRankCard, y: number, index: number, result: boolean, fullMarks: number) {
-    const widths = result ? resultColumns : columns;
-    const values = [String(index + 1), card.rank === null ? "-" : `#${card.rank}`, card.applicationNumber, card.applicantName,
+function row(card: PdfRankCard, y: number, index: number, result: boolean, fullMarks: number, scope?: "District" | "State" | "Region") {
+    const widths = tableWidths(result, scope);
+    const applicant = scope === "Region" && card.location ? `${card.applicantName}\n${card.location}` : card.applicantName;
+    const values = [String(index + 1), card.rank === null ? "-" : `#${card.rank}`, card.applicationNumber, applicant,
         card.challengeCategory ?? "-", `${card.phone || "-"}\n${card.email || "-"}`,
-        card.score === null ? "-" : `${Number(card.score).toFixed(2)} / ${result ? fullMarks : 100}`];
+        card.score === null ? "-" : `${Number(card.score).toFixed(2)} / ${fullMarks}`];
     const cells = values.map((value, cellIndex) => wrap(value, widths[cellIndex]));
     const height = Math.max(30, Math.max(...cells.map((cell) => cell.length)) * 11 + 12);
     const ops = [];
@@ -85,17 +95,18 @@ export function generateConclaveRankListPdf(input: {
     scope?: "District" | "State" | "Region";
     result?: boolean;
     fullMarks?: number;
+    heading?: string;
 }) {
-    const fullMarks = input.fullMarks ?? 50;
+    const fullMarks = input.fullMarks ?? (input.result ? 50 : 100);
     const pages: string[][] = [];
     const newPage = () => {
         const ops = [
             pdfText("Seva First Innovation Challenge", 304, pageHeight - 40, 15, true),
             pdfText("Under Seva Sankalp Abhiyan", 341, pageHeight - 56, 10),
             line(pageHeight - 72),
-            pdfText(`${input.scope ?? "District"} Conclave${input.result ? " Result" : ""} - ${input.category ? `${input.category === "JUNIOR" ? "Junior" : "Open"} ` : ""}Rank List`, margin, pageHeight - 100, 14, true),
+            pdfText(input.heading ?? `${input.scope ?? "District"} Conclave${input.result ? " Result" : ""} - ${input.category ? `${input.category === "JUNIOR" ? "Junior" : "Open"} ` : ""}Rank List`, margin, pageHeight - 100, 14, true),
             pdfText(`${input.districtName ? `${input.districtName}, ` : ""}${input.stateName}  |  ${input.cards.length} ${input.scope === "Region" ? "participants" : input.result ? "shortlisted participants" : "rank holders"}`, margin, pageHeight - 120, 9),
-            ...tableHeader(pageHeight - 139, Boolean(input.result), fullMarks),
+            ...tableHeader(pageHeight - 139, Boolean(input.result), fullMarks, input.scope),
         ];
         pages.push(ops);
         return pageHeight - 167;
@@ -103,9 +114,9 @@ export function generateConclaveRankListPdf(input: {
 
     let y = newPage();
     input.cards.forEach((card, index) => {
-        const drawn = row(card, y, index, Boolean(input.result), fullMarks);
+        const drawn = row(card, y, index, Boolean(input.result), fullMarks, input.scope);
         if (y - drawn.height < 60) y = newPage();
-        const current = row(card, y, index, Boolean(input.result), fullMarks);
+        const current = row(card, y, index, Boolean(input.result), fullMarks, input.scope);
         pages[pages.length - 1].push(...current.ops);
         y -= current.height;
     });

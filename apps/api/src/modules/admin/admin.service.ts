@@ -2354,11 +2354,87 @@ async function getSettingsConfiguration(
     return result.rows[0] ? toSettingsConfiguration(result.rows[0]) : null;
 }
 
+async function validateConclaveFlagChange(
+    pg: DatabaseClient, key: string, next: { key: string; type: AdminSettingsConfigurationType; value: string; isActive: boolean },
+    previousValue?: string,
+) {
+    if (key === "IS_JUNIOR_ALLOWED_FOR_REGIONAL_CONCLAVE") {
+        if (next.key !== key || next.type !== "boolean" || !next.isActive) {
+            throw new AdminRuleError("The Regional Conclave Junior flag must remain an active boolean setting and cannot be renamed.", 409);
+        }
+        if (next.value === "false") {
+            const progress = await pg.query<{ exists: boolean }>(`
+                SELECT EXISTS (
+                    SELECT 1 FROM public.conclave_shortlisted_candidates shortlisted
+                    JOIN public.participant_applications application ON application.id = shortlisted.application_id
+                    JOIN public.participant_categories category ON category.id = application.participant_category_id
+                    WHERE UPPER(TRIM(category.code)) = 'JUNIOR'
+                      AND (shortlisted.region_shortlisted_at IS NOT NULL
+                        OR shortlisted.regional_conclave_score IS NOT NULL
+                        OR shortlisted.regional_conclave_rank IS NOT NULL)
+                ) OR EXISTS (
+                    SELECT 1 FROM public.conclave_invitation_sends sends
+                    JOIN public.conclave_invitation_send_applications recipient ON recipient.send_id = sends.id
+                    JOIN public.participant_applications application ON application.application_number = recipient.application_number
+                    JOIN public.participant_categories category ON category.id = application.participant_category_id
+                    WHERE sends.region_code IS NOT NULL AND UPPER(TRIM(category.code)) = 'JUNIOR'
+                ) AS exists`);
+            if (progress.rows[0]?.exists) {
+                throw new AdminRuleError("Junior participants already have Regional selections or invitation history. Reconcile them before disabling Junior participation.", 409);
+            }
+        }
+        return;
+    }
+    const match = /^JURY_(DISTRICT|STATE)_EVALUATION_(BI|JH|WB)$/.exec(key);
+    if (!match) return;
+    if (next.key !== key || next.type !== "boolean" || !next.isActive) {
+        throw new AdminRuleError("Conclave flags must remain active boolean settings and cannot be renamed.", 409);
+    }
+    const otherKey = `JURY_${match[1] === "DISTRICT" ? "STATE" : "DISTRICT"}_EVALUATION_${match[2]}`;
+    const other = await pg.query<{ setting_value: string; is_active: boolean }>(
+        "SELECT setting_value, is_active FROM public.app_settings WHERE setting_key = $1", [otherKey]);
+    const otherEnabled = other.rows[0]?.is_active && other.rows[0].setting_value.trim().toLowerCase() === "true";
+    if (next.value !== "true" && !otherEnabled) {
+        throw new AdminRuleError("Enable either the District Conclave or State Conclave for this state before advancing participants.", 409);
+    }
+    if (previousValue !== undefined && previousValue.trim().toLowerCase() !== next.value) {
+        const stateName = { BI: "bihar", JH: "jharkhand", WB: "west bengal" }[match[2] as "BI" | "JH" | "WB"];
+        const progress = await pg.query<{ exists: boolean }>(`
+            SELECT EXISTS (
+                SELECT 1 FROM public.conclave_shortlisted_candidates shortlisted
+                JOIN public.states state ON state.id = shortlisted.state_id
+                WHERE LOWER(TRIM(state.name_en)) = $1
+            ) OR EXISTS (
+                SELECT 1 FROM public.conclave_invitation_sends sends
+                JOIN public.conclave_invitation_send_applications recipient ON recipient.send_id = sends.id
+                JOIN public.participant_applications application ON application.application_number = recipient.application_number
+                JOIN public.states state ON state.id = application.state_id
+                WHERE LOWER(TRIM(state.name_en)) = $1
+            ) AS exists`, [stateName]);
+        if (progress.rows[0]?.exists) {
+            throw new AdminRuleError("This state has Conclave selections or invitation history. Reconcile those participants before changing round flags.", 409);
+        }
+        if (match[1] === "DISTRICT") {
+            const screening = await pg.query<{ exists: boolean }>(`
+                SELECT EXISTS (
+                    SELECT 1 FROM public.jury_evaluations evaluation
+                    JOIN public.participant_applications application ON application.id = evaluation.application_id
+                    JOIN public.states state ON state.id = application.state_id
+                    WHERE LOWER(TRIM(state.name_en)) = $1
+                ) AS exists`, [stateName]);
+            if (screening.rows[0]?.exists) {
+                throw new AdminRuleError("District screening evaluations already exist for this state. Reconcile those evaluations before changing the District flag.", 409);
+            }
+        }
+    }
+}
+
 async function createSettingsConfiguration(
     pg: DatabasePool,
     input: UpsertAdminSettingsItemInput,
 ): Promise<{ configuration: AdminSettingsConfiguration }> {
     const values = normalizeConfigurationInput(input);
+    await validateConclaveFlagChange(pg, values.key, values);
     const result = await pg.query<AdminSettingsConfigurationRow>(
         `
         INSERT INTO app_settings (
@@ -2393,31 +2469,33 @@ async function updateSettingsConfiguration(
         ...input,
         key: input.key ?? input.settingKey ?? currentKey,
     });
-    const result = await pg.query<AdminSettingsConfigurationRow>(
-        `
-        UPDATE app_settings
-        SET setting_key = $1,
-            setting_value = $2,
-            setting_type = $3,
-            description = $4,
-            is_active = $5,
-            updated_at = NOW()
-        WHERE setting_key = $6
-        RETURNING setting_key, setting_value, setting_type, description, is_active, created_at, updated_at
-        `,
-        [
-            values.key,
-            values.value,
-            values.type,
-            values.description,
-            values.isActive,
-            currentKey,
-        ],
-    );
-
-    return result.rows[0]
-        ? { configuration: toSettingsConfiguration(result.rows[0]) }
-        : null;
+    if ((/^JURY_(DISTRICT|STATE)_EVALUATION_(BI|JH|WB)$/.test(values.key) ||
+        values.key === "IS_JUNIOR_ALLOWED_FOR_REGIONAL_CONCLAVE") && values.key !== currentKey) {
+        throw new AdminRuleError("Conclave flags cannot be created by renaming another setting.", 409);
+    }
+    const client = await pg.connect();
+    try {
+        await client.query("BEGIN");
+        await client.query("SELECT pg_advisory_xact_lock(51782, hashtext('CONCLAVE_FLAGS'))");
+        const current = await client.query<{ setting_value: string }>(
+            "SELECT setting_value FROM public.app_settings WHERE setting_key = $1 FOR UPDATE", [currentKey]);
+        if (current.rows[0]) await validateConclaveFlagChange(client, currentKey, values, current.rows[0].setting_value);
+        const result = await client.query<AdminSettingsConfigurationRow>(
+            `UPDATE app_settings
+             SET setting_key = $1, setting_value = $2, setting_type = $3,
+                 description = $4, is_active = $5, updated_at = NOW()
+             WHERE setting_key = $6
+             RETURNING setting_key, setting_value, setting_type, description, is_active, created_at, updated_at`,
+            [values.key, values.value, values.type, values.description, values.isActive, currentKey],
+        );
+        await client.query("COMMIT");
+        return result.rows[0] ? { configuration: toSettingsConfiguration(result.rows[0]) } : null;
+    } catch (error) {
+        await client.query("ROLLBACK");
+        throw error;
+    } finally {
+        client.release();
+    }
 }
 
 async function deleteSettingsConfiguration(

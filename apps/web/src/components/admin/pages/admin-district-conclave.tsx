@@ -57,6 +57,8 @@ type ConclaveDashboardData = {
     evaluations: ConclaveEvaluationCounts;
     evaluationsComplete: boolean;
     shortlistedCount: number;
+    sourceRound?: "screening" | "district";
+    blockReason?: string | null;
     themes: ConclaveThemeStats[];
     juries: ConclaveJuryStats[];
     juniorApplications: number;
@@ -420,6 +422,8 @@ export function AdminDistrictConclavePage({
                           onEvaluation: number;
                           ready: boolean;
                           total: number;
+                          sourceRound?: "screening" | "district";
+                          blockReason?: string | null;
                       }>(endpoints.conclave.stateEvaluationStatus(stateId))
                     : districtId
                     ? apiClient.get<{
@@ -559,6 +563,8 @@ export function AdminDistrictConclavePage({
                 openApplications:
                     countCards.find((card) => card.key === "open")?.count ?? 0,
                 shortlistedCount,
+                sourceRound: stateMode ? (districtStatus as { sourceRound?: "screening" | "district" } | null)?.sourceRound : undefined,
+                blockReason: stateMode ? (districtStatus as { blockReason?: string | null } | null)?.blockReason : null,
                 totalApplications,
             });
         };
@@ -623,11 +629,12 @@ export function AdminDistrictConclavePage({
     const selectedState = states.find((state) => String(state.id) === stateId);
     const selectedLocation = stateMode ? selectedState : selectedDistrict;
     const selectedId = stateMode ? stateId : districtId;
-    const screeningReady = testInvitationMode || Boolean(selectedLocation && dashboardData &&
+    const districtBlocked = stateMode && Boolean(dashboardData?.blockReason);
+    const screeningReady = !districtBlocked && (testInvitationMode || Boolean(selectedLocation && dashboardData &&
         dashboardData.locationId === selectedId && dashboardData.evaluationsComplete &&
-        configurationDistrictId === selectedId && validConfiguration(configuration));
-    const conclaveRoundVisible = testInvitationMode ||
-        (screeningReady && (dashboardData?.shortlistedCount ?? 0) > 0);
+        configurationDistrictId === selectedId && validConfiguration(configuration)));
+    const conclaveRoundVisible = !districtBlocked && (testInvitationMode ||
+        (screeningReady && (dashboardData?.shortlistedCount ?? 0) > 0));
     const canConfigure =
         allowedRoles.has(role) &&
         (!stateMode || !districtLockedRoles.has(role)) &&
@@ -782,6 +789,12 @@ export function AdminDistrictConclavePage({
                 )}
             </div>
 
+            {stateMode && selectedLocation && dashboardData?.locationId === selectedId && dashboardData.blockReason && (
+                <p className="rounded-lg border border-amber-300 bg-amber-50 p-4 text-sm font-semibold text-amber-900" role="alert">
+                    {dashboardData.blockReason}
+                </p>
+            )}
+
             {mode === "overview" ? (
                 <>
                     <section className="rounded-lg border border-slate-200 bg-white shadow-sm">
@@ -847,7 +860,7 @@ export function AdminDistrictConclavePage({
                                         className="shrink-0 rounded-lg border border-blue-600 px-4 py-2 text-sm font-semibold text-blue-700 hover:bg-blue-50"
                                         href={`${basePath}/rank-cards${querySuffix}`}
                                     >
-                                        Screening Round
+                                        {stateMode && dashboardData?.sourceRound === "district" ? "District qualifiers" : "Screening Round"}
                                     </Link>
                                 ) : (
                                     <button
@@ -856,7 +869,7 @@ export function AdminDistrictConclavePage({
                                         title="Complete the Conclave configuration and all evaluations to open Screening Round."
                                         type="button"
                                     >
-                                        Screening Round
+                                        {stateMode && dashboardData?.sourceRound === "district" ? "District qualifiers" : "Screening Round"}
                                     </button>
                                 )}
                                 {conclaveRoundVisible && (
@@ -885,7 +898,7 @@ export function AdminDistrictConclavePage({
                                 <div className="grid gap-4 sm:grid-cols-3">
                                     {[
                                         [
-                                            "Total applications",
+                                            stateMode && dashboardData.sourceRound === "district" ? "District qualifiers" : "Total applications",
                                             dashboardData.totalApplications,
                                         ],
                                         [
@@ -893,8 +906,8 @@ export function AdminDistrictConclavePage({
                                             dashboardData.eligibleForShortlisting,
                                         ],
                                         [
-                                            "Total assigned juries",
-                                            dashboardData.assignedJuries,
+                                            stateMode && dashboardData.sourceRound === "district" ? "Ranked qualifiers" : "Total assigned juries",
+                                            stateMode && dashboardData.sourceRound === "district" ? dashboardData.evaluations.evaluated : dashboardData.assignedJuries,
                                         ],
                                     ].map(([label, value]) => (
                                         <div
@@ -913,17 +926,17 @@ export function AdminDistrictConclavePage({
 
                                 <div className="rounded-lg border border-slate-200 bg-white p-5 shadow-sm">
                                     <h3 className="text-base font-bold text-slate-900">
-                                        Evaluation status
+                                        {stateMode && dashboardData.sourceRound === "district" ? "District qualifier status" : "Evaluation status"}
                                     </h3>
                                     <div className="mt-4 grid gap-4 sm:grid-cols-3">
                                         {[
                                             [
-                                                "Completed evaluations",
+                                                stateMode && dashboardData.sourceRound === "district" ? "Ranked qualifiers" : "Completed evaluations",
                                                 dashboardData.evaluations
                                                     .evaluated,
                                             ],
                                             [
-                                                "Pending evaluations",
+                                                stateMode && dashboardData.sourceRound === "district" ? "Unranked qualifiers" : "Pending evaluations",
                                                 Math.max(
                                                     dashboardData.evaluations
                                                         .total -
@@ -937,7 +950,7 @@ export function AdminDistrictConclavePage({
                                                 ),
                                             ],
                                             [
-                                                "On evaluation",
+                                                stateMode && dashboardData.sourceRound === "district" ? "In progress" : "On evaluation",
                                                 dashboardData.evaluations
                                                     .onEvaluation,
                                             ],
@@ -994,8 +1007,7 @@ export function AdminDistrictConclavePage({
                                 <div className="grid gap-5 xl:grid-cols-2">
                                     <div className="rounded-lg border border-slate-200 bg-white p-5 shadow-sm">
                                         <h3 className="text-base font-bold text-slate-900">
-                                            Challenge theme-wise evaluation
-                                            statistics
+                                            {stateMode && dashboardData.sourceRound === "district" ? "Screening Round theme statistics" : "Challenge theme-wise evaluation statistics"}
                                         </h3>
                                         <div className="mt-4 overflow-x-auto">
                                             <table className="w-full min-w-[34rem] text-left text-sm">
@@ -1074,7 +1086,7 @@ export function AdminDistrictConclavePage({
 
                                     <div className="rounded-lg border border-slate-200 bg-white p-5 shadow-sm">
                                         <h3 className="text-base font-bold text-slate-900">
-                                            Jury-wise evaluation statistics
+                                            {stateMode && dashboardData.sourceRound === "district" ? "Screening Round jury statistics" : "Jury-wise evaluation statistics"}
                                         </h3>
                                         <div className="mt-4 overflow-x-auto">
                                             <table className="w-full min-w-[28rem] text-left text-sm">

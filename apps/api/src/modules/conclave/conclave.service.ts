@@ -1,6 +1,7 @@
 import type { DatabasePool } from "../admin/admin.service.js";
 import type { Pool } from "../jury/jury.dashboard.js";
 import { juryStateCode } from "../common/jury-stage.js";
+import { getConclaveStages } from "./conclave-stage.js";
 import type { ConclaveSettings, ConclaveSettingsInput, RegionConclaveSettingsInput } from "./conclave.model.js";
 
 type SettingsRow = ConclaveSettings;
@@ -101,6 +102,7 @@ export async function getStateEvaluationStatus(pg: DatabasePool, stateId: number
 export type DistrictRankCard = {
     applicationNumber: string;
     applicantName: string;
+    districtName?: string | null;
     email: string;
     phone: string;
     category: "JUNIOR" | "OPEN";
@@ -108,6 +110,26 @@ export type DistrictRankCard = {
     rank: number;
     score: number;
 };
+
+export const DISTRICT_CONCLAVE_INCOMPLETE_MESSAGE =
+    "District Conclave is not completed. Finish Conclave marks and ranks, then confirm State qualifiers in at least one district.";
+
+export async function getDistrictConclaveCompletion(pg: DatabasePool, stateId: number) {
+    const result = await pg.query<{ district_id: string }>(`
+        SELECT settings.district_id::text AS district_id
+        FROM public.conclave_settings settings
+        JOIN public.conclave_shortlisted_candidates candidate
+          ON candidate.district_id = settings.district_id AND candidate.scope_type = 'district'
+        WHERE settings.scope_type = 'district' AND settings.state_id = $1 AND settings.is_active = TRUE
+        GROUP BY settings.district_id
+        HAVING COUNT(candidate.district_conclave_score) > 0
+           AND COUNT(*) FILTER (WHERE (candidate.district_conclave_score IS NULL)
+               <> (candidate.district_conclave_rank IS NULL)) = 0
+           AND COUNT(*) FILTER (WHERE candidate.state_shortlisted_at IS NOT NULL
+               AND candidate.district_conclave_rank IS NOT NULL) > 0`, [stateId]);
+    const districtIds = result.rows.map((row) => Number(row.district_id));
+    return { districtIds, ready: districtIds.length > 0 };
+}
 
 export async function getDistrictRankCards(pg: DatabasePool, districtId: number) {
     const summary = await getDistrictEvaluationStatus(pg, districtId);
@@ -172,18 +194,63 @@ export async function getDistrictRankCards(pg: DatabasePool, districtId: number)
 }
 
 export async function getStateRankCards(pg: DatabasePool, stateId: number) {
-    const summary = await getStateEvaluationStatus(pg, stateId);
+    const stages = await getConclaveStages(pg, stateId);
+    const districtCompletion = stages.districtEnabled ? await getDistrictConclaveCompletion(pg, stateId) : null;
+    const summary = stages.districtEnabled
+        ? await pg.query<{ state_name: string; total: string; completed: string }>(`
+            SELECT s.name_en AS state_name, COUNT(c.id)::text AS total,
+                   COUNT(c.district_conclave_rank)::text AS completed
+            FROM public.states s
+            LEFT JOIN public.conclave_shortlisted_candidates c
+              ON c.state_id = s.id AND c.scope_type = 'district' AND c.state_shortlisted_at IS NOT NULL
+             AND c.district_id = ANY($2::bigint[])
+            WHERE s.id = $1 GROUP BY s.id`, [stateId, districtCompletion?.districtIds ?? []]).then((result) => ({
+                stateName: result.rows[0]?.state_name ?? "",
+                total: Number(result.rows[0]?.total ?? 0),
+                completed: Number(result.rows[0]?.completed ?? 0),
+                onEvaluation: 0, pending: 0,
+                ready: districtCompletion?.ready === true && Number(result.rows[0]?.total ?? 0) > 0,
+            }))
+        : await getStateEvaluationStatus(pg, stateId);
+    if (districtCompletion && !districtCompletion.ready) {
+        return { ...summary, ready: false, sourceRound: "district" as const,
+            blockReason: DISTRICT_CONCLAVE_INCOMPLETE_MESSAGE, cards: [] as DistrictRankCard[] };
+    }
     const result = await pg.query<{
         application_number: string;
         applicant_name: string;
+        district_name?: string | null;
         email: string;
         phone: string;
         category: "JUNIOR" | "OPEN";
         challenge_category: string | null;
         category_rank: string;
         total_score: number;
-    }>(
-        `WITH scored AS (
+    }>(stages.districtEnabled ? `WITH scored AS (
+            SELECT c.application_number, p.full_name AS applicant_name,
+                   d.name_en AS district_name,
+                   p.email, p.mobile AS phone,
+                   UPPER(TRIM(pc.code)) AS category,
+                   cc.name_en AS challenge_category, c.district_conclave_score AS total_score
+            FROM public.conclave_shortlisted_candidates c
+            JOIN public.districts d ON d.id = c.district_id AND d.state_id = c.state_id
+            JOIN public.participant_applications pa ON pa.id = c.application_id
+            JOIN public.participants p ON p.id = pa.participant_id
+            JOIN public.participant_categories pc ON pc.id = pa.participant_category_id
+            LEFT JOIN public.challenge_categories cc ON cc.id = pa.challenge_category_id
+            WHERE c.state_id = $1 AND c.scope_type = 'district'
+              AND c.district_id = ANY($2::bigint[])
+              AND c.state_shortlisted_at IS NOT NULL AND c.district_conclave_rank IS NOT NULL
+              AND c.district_conclave_score IS NOT NULL
+        ), ranked AS (
+            SELECT scored.*, DENSE_RANK() OVER (PARTITION BY category ORDER BY total_score DESC) AS category_rank
+            FROM scored
+        )
+        SELECT application_number, applicant_name, district_name, email, phone,
+               category, challenge_category, total_score, category_rank::text
+        FROM ranked
+        ORDER BY category, total_score DESC, LOWER(applicant_name), applicant_name, application_number`
+        : `WITH scored AS (
             SELECT pa.application_number, p.full_name AS applicant_name,
                    p.email, p.mobile AS phone,
                    UPPER(TRIM(pc.code)) AS category,
@@ -207,13 +274,16 @@ export async function getStateRankCards(pg: DatabasePool, stateId: number) {
                category, challenge_category, total_score, category_rank::text
         FROM ranked
         ORDER BY category, total_score DESC, LOWER(applicant_name), applicant_name, application_number`,
-        [stateId],
+        stages.districtEnabled ? [stateId, districtCompletion?.districtIds ?? []] : [stateId],
     );
     return {
         ...summary,
+        sourceRound: stages.districtEnabled ? "district" : "screening",
+        blockReason: null as string | null,
         cards: result.rows.map((row): DistrictRankCard => ({
             applicationNumber: row.application_number,
             applicantName: row.applicant_name,
+            districtName: row.district_name ?? null,
             email: row.email,
             phone: row.phone,
             category: row.category,
@@ -242,6 +312,8 @@ export async function getStateSettings(pg: DatabasePool, stateId: number) {
     );
     const setting = result.rows[0];
     if (!setting) return null;
+    const stages = await getConclaveStages(pg, stateId);
+    if (stages.districtEnabled) return setting;
     const code = juryStateCode(setting.state_name);
     if (!code) return setting;
     const deadline = await pg.query<{ value: string }>(
@@ -320,7 +392,8 @@ export async function saveStateSettings(pg: DatabasePool, stateId: number, input
             DO UPDATE SET ${updateFields}
             RETURNING ${fields}
         `, [stateId, ...values(input, userId)]);
-        await client.query(
+        const stages = await getConclaveStages(client, stateId);
+        if (!stages.districtEnabled) await client.query(
             `INSERT INTO public.app_settings (setting_key, setting_value, setting_type, description)
              VALUES ($1, $2, 'timestamp', $3)
              ON CONFLICT (setting_key) DO UPDATE

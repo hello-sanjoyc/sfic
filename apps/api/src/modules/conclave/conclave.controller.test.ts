@@ -50,14 +50,13 @@ test("District Conclave eligible states follow the admin's state access", async 
         ["ADMIN_DISTRICT", 3, 3],
         ["DISTRICT_ADMIN", 3, 3],
     ] as const) {
-        let queryValues: readonly unknown[] = [];
-        let querySql = "";
+        const queries: Array<{ sql: string; values: readonly unknown[] }> = [];
         let response: unknown = null;
         const request = {
             adminAccess: { role, stateId },
             server: { pg: { async query(sql: string, values: readonly unknown[]) {
-                querySql = sql;
-                queryValues = values;
+                queries.push({ sql, values });
+                if (sql.includes("LEFT JOIN public.app_settings district")) return { rows: [] };
                 return { rows: [{ id: "3", name: "West Bengal" }] };
             } } },
         } as unknown as FastifyRequest;
@@ -66,9 +65,9 @@ test("District Conclave eligible states follow the admin's state access", async 
             send(body: unknown) { response = body; return this; },
         } as unknown as FastifyReply;
         await conclaveController.getEligibleDistrictConclaveStates(request, reply);
-        assert.deepEqual(queryValues, [expectedStateId]);
-        assert.match(querySql, /JURY_DISTRICT_EVALUATION_/);
-        assert.match(querySql, /setting_value\)\) = 'true'/);
+        assert.deepEqual(queries.map((query) => query.values), [[expectedStateId], [expectedStateId]]);
+        assert.match(queries[0].sql, /JURY_DISTRICT_EVALUATION_/);
+        assert.match(queries[0].sql, /setting_value\)\) = 'true'/);
         const body = response as { statusCode: number; data: { states: Array<{ id: number; name: string }> } } | null;
         assert.ok(body);
         assert.equal(body.statusCode, 200);
@@ -76,7 +75,7 @@ test("District Conclave eligible states follow the admin's state access", async 
     }
 });
 
-test("State Conclave lists only states with district evaluation disabled and limits State Admins", async () => {
+test("State Conclave lists states with its own flag enabled and limits State Admins", async () => {
     for (const [role, stateId, expectedStateId] of [
         ["SUPERADMIN", null, null],
         ["ADMIN_REGION", null, null],
@@ -101,8 +100,8 @@ test("State Conclave lists only states with district evaluation disabled and lim
         } as unknown as FastifyReply;
         await conclaveController.getEligibleStateConclaves(request, reply);
         assert.deepEqual(queryValues, [expectedStateId]);
-        assert.match(querySql, /JURY_DISTRICT_EVALUATION_/);
-        assert.match(querySql, /setting_value\)\) = 'false'/);
+        assert.match(querySql, /JURY_STATE_EVALUATION_/);
+        assert.match(querySql, /setting_value\)\) = 'true'/);
         const body = response as { statusCode: number; data: { states: Array<{ id: number; name: string }> } } | null;
         assert.ok(body);
         assert.equal(body.statusCode, 200);

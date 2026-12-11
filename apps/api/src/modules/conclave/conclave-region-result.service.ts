@@ -21,18 +21,38 @@ const selectedCandidates = `
            shortlisted.application_id, shortlisted.application_number,
            shortlisted.regional_conclave_score, shortlisted.regional_conclave_rank
     FROM public.conclave_shortlisted_candidates shortlisted
+    JOIN public.participant_applications application ON application.id = shortlisted.application_id
+    JOIN public.participant_categories category ON category.id = application.participant_category_id
     JOIN public.states state ON state.id = shortlisted.state_id
+    LEFT JOIN public.app_settings junior_flag
+      ON junior_flag.setting_key = 'IS_JUNIOR_ALLOWED_FOR_REGIONAL_CONCLAVE'
+     AND junior_flag.is_active = TRUE
+    LEFT JOIN public.app_settings state_flag
+      ON state_flag.is_active = TRUE
+     AND state_flag.setting_key = 'JURY_STATE_EVALUATION_' || CASE LOWER(TRIM(state.name_en))
+           WHEN 'west bengal' THEN 'WB' WHEN 'bihar' THEN 'BI' WHEN 'jharkhand' THEN 'JH' END
+    LEFT JOIN public.app_settings district_flag
+      ON district_flag.is_active = TRUE
+     AND district_flag.setting_key = 'JURY_DISTRICT_EVALUATION_' || CASE LOWER(TRIM(state.name_en))
+           WHEN 'west bengal' THEN 'WB' WHEN 'bihar' THEN 'BI' WHEN 'jharkhand' THEN 'JH' END
     WHERE shortlisted.region_shortlisted_at IS NOT NULL
+      AND (UPPER(TRIM(category.code)) = 'OPEN'
+        OR (UPPER(TRIM(category.code)) = 'JUNIOR' AND LOWER(TRIM(junior_flag.setting_value)) = 'true'))
       AND LOWER(TRIM(state.name_en)) = ANY($1::text[])
+      AND ((LOWER(TRIM(state_flag.setting_value)) = 'true' AND shortlisted.scope_type = 'state')
+        OR (COALESCE(LOWER(TRIM(state_flag.setting_value)), 'false') <> 'true'
+            AND LOWER(TRIM(district_flag.setting_value)) = 'true' AND shortlisted.scope_type = 'district'))
     ORDER BY shortlisted.application_id,
              CASE shortlisted.scope_type WHEN 'state' THEN 0 ELSE 1 END,
              shortlisted.id
 `;
 
-export async function getRegionConclaveResult(pg: DatabasePool) {
+export async function getRegionConclaveResult(pg: DatabaseClient) {
     const [fullMarks, result] = await Promise.all([getRegionFullMarks(pg), pg.query<{
         application_number: string;
         applicant_name: string;
+        district_name: string | null;
+        state_name: string;
         phone: string | null;
         email: string | null;
         challenge_category: string | null;
@@ -41,12 +61,15 @@ export async function getRegionConclaveResult(pg: DatabasePool) {
     }>(`
         WITH chosen AS (${selectedCandidates})
         SELECT chosen.application_number, participant.full_name AS applicant_name,
+               district.name_en AS district_name, state.name_en AS state_name,
                participant.mobile AS phone, participant.email,
                challenge.name_en AS challenge_category,
                chosen.regional_conclave_score::text AS conclave_mark,
                chosen.regional_conclave_rank AS conclave_rank
         FROM chosen
         JOIN public.participant_applications application ON application.id = chosen.application_id
+        JOIN public.states state ON state.id = application.state_id
+        LEFT JOIN public.districts district ON district.id = application.district_id AND district.state_id = state.id
         JOIN public.participants participant ON participant.id = application.participant_id
         LEFT JOIN public.challenge_categories challenge ON challenge.id = application.challenge_category_id
         ORDER BY chosen.regional_conclave_rank NULLS LAST,
@@ -58,6 +81,8 @@ export async function getRegionConclaveResult(pg: DatabasePool) {
         candidates: result.rows.map((row) => ({
             applicationNumber: row.application_number,
             name: row.applicant_name,
+            districtName: row.district_name,
+            stateName: row.state_name,
             phone: row.phone,
             email: row.email,
             challengeCategory: row.challenge_category,

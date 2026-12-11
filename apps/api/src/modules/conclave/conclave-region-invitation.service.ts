@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import type { DatabasePool } from "../admin/admin.service.js";
-import { getConclaveInvitationMode, type ConclaveInvitationMode } from "./conclave-invitation.service.js";
+import { ConclaveInvitationConflictError, getConclaveInvitationMode, type ConclaveInvitationMode } from "./conclave-invitation.service.js";
+import { getRegionConclaveResult } from "./conclave-region-result.service.js";
 
 export type RegionInvitationStatus = {
     applicationNumbers: string[];
@@ -26,18 +27,29 @@ export async function getRegionInvitationStatus(pg: DatabasePool, regionCode: st
     `, [regionCode]);
     const send = latest.rows[0];
     if (!send) return null;
+    const currentRecipients = send.delivery_mode === "real"
+        ? (await getRegionConclaveResult(pg)).candidates.map((candidate) => ({
+            applicationNumber: candidate.applicationNumber, email: candidate.email?.trim() ?? "",
+        })) : [];
     const deliveries = await pg.query<{ application_number: string; delivered: boolean }>(
         send.delivery_mode === "real"
-            ? `SELECT selected.application_number, BOOL_OR(selected.delivery_status = 'sent') AS delivered
-               FROM public.conclave_invitation_sends sends
-               JOIN public.conclave_invitation_send_applications selected ON selected.send_id = sends.id
-               WHERE sends.region_code = $1 AND sends.delivery_mode = 'real'
-                 AND sends.subject = $2 AND sends.message_body = $3
-               GROUP BY selected.application_number ORDER BY selected.application_number`
+            ? `SELECT requested.application_number,
+                      EXISTS (
+                          SELECT 1
+                          FROM public.conclave_invitation_send_applications selected
+                          WHERE selected.send_id = $1::bigint
+                            AND selected.application_number = requested.application_number
+                            AND LOWER(BTRIM(selected.recipient_email)) = LOWER(BTRIM(requested.email))
+                            AND selected.delivery_status = 'sent'
+                      ) AS delivered
+               FROM UNNEST($2::text[], $3::text[]) AS requested(application_number, email)
+               ORDER BY requested.application_number`
             : `SELECT application_number, FALSE AS delivered
                FROM public.conclave_invitation_send_applications
                WHERE send_id = $1 ORDER BY application_number`,
-        send.delivery_mode === "real" ? [regionCode, send.subject, send.message_body] : [send.id],
+        send.delivery_mode === "real" ? [send.id,
+            currentRecipients.map((recipient) => recipient.applicationNumber),
+            currentRecipients.map((recipient) => recipient.email)] : [send.id],
     );
     const deliveredCount = send.delivery_mode === "real" ? deliveries.rows.filter((row) => row.delivered).length : 0;
     return {
@@ -62,9 +74,9 @@ export async function getRegionInvitationState(pg: DatabasePool, regionCode: str
 
 export type RegionInvitationRecipient = { applicationNumber: string; email: string };
 
-function deliveryKey(regionCode: string, recipient: RegionInvitationRecipient, subject: string, message: string) {
+function deliveryKey(regionCode: string, sendId: string, recipient: RegionInvitationRecipient, subject: string, message: string) {
     return createHash("sha256")
-        .update([regionCode, recipient.applicationNumber, recipient.email.toLowerCase(), subject, message].join("\0"))
+        .update([regionCode, sendId, recipient.applicationNumber, recipient.email.toLowerCase(), subject, message].join("\0"))
         .digest("hex");
 }
 
@@ -75,6 +87,38 @@ export async function reserveRegionRealInvitation(
     const client = await pg.connect();
     try {
         await client.query("BEGIN");
+        await client.query("SELECT pg_advisory_xact_lock(51782, hashtext($1::text))", [regionCode]);
+        const selected = (await getRegionConclaveResult(client)).candidates;
+        const selectedNumbers = new Set(selected.map((candidate) => candidate.applicationNumber));
+        if (selected.length !== recipients.length || selectedNumbers.size !== recipients.length ||
+            recipients.some((recipient) => !selectedNumbers.has(recipient.applicationNumber))) {
+            throw new ConclaveInvitationConflictError("The Region Conclave participant list changed. Reload before sending.");
+        }
+        const current = await client.query<{ application_number: string; email: string | null }>(`
+            SELECT application.application_number, participant.email
+            FROM public.participant_applications application
+            JOIN public.participants participant ON participant.id = application.participant_id
+            WHERE application.application_number = ANY($1::text[])
+            FOR SHARE OF participant`, [recipients.map((recipient) => recipient.applicationNumber)]);
+        const currentEmails = new Map(current.rows.map((row) => [row.application_number, row.email?.trim().toLowerCase()]));
+        if (current.rows.length !== recipients.length || recipients.some((recipient) =>
+            currentEmails.get(recipient.applicationNumber) !== recipient.email.trim().toLowerCase())) {
+            throw new ConclaveInvitationConflictError("A participant email address changed. Reload before sending.");
+        }
+        const pending = await client.query<{ application_number: string }>(`
+            SELECT DISTINCT selected.application_number
+            FROM public.conclave_invitation_sends sends
+            JOIN public.conclave_invitation_send_applications selected ON selected.send_id = sends.id
+            WHERE sends.region_code = $1 AND sends.delivery_mode = 'real'
+              AND selected.delivery_status = 'pending'
+              AND (selected.application_number, LOWER(BTRIM(selected.recipient_email))) IN (
+                  SELECT requested.application_number, LOWER(BTRIM(requested.email))
+                  FROM UNNEST($2::text[], $3::text[]) AS requested(application_number, email)
+              )`, [regionCode, recipients.map((recipient) => recipient.applicationNumber),
+            recipients.map((recipient) => recipient.email)]);
+        if (pending.rows.length > 0) {
+            throw new ConclaveInvitationConflictError("An invitation for a current recipient is still pending. Check delivery before sending again.");
+        }
         const send = await client.query<{ id: string }>(`
             INSERT INTO public.conclave_invitation_sends
                 (region_code, sent_by_user_id, test_recipient, subject, message_body, delivery_mode)
@@ -88,10 +132,9 @@ export async function reserveRegionRealInvitation(
                 AS selected(application_number, email, delivery_key)
             ON CONFLICT DO NOTHING RETURNING application_number
         `, [send.rows[0].id, recipients.map((item) => item.applicationNumber),
-            recipients.map((item) => item.email), recipients.map((item) => deliveryKey(regionCode, item, subject, message))]);
-        if (inserted.rows.length === 0) {
-            await client.query("ROLLBACK");
-            return null;
+            recipients.map((item) => item.email), recipients.map((item) => deliveryKey(regionCode, send.rows[0].id, item, subject, message))]);
+        if (inserted.rows.length !== recipients.length) {
+            throw new ConclaveInvitationConflictError("The invitation list could not be reserved in full. Reload before sending.");
         }
         await client.query("COMMIT");
         const reserved = new Set(inserted.rows.map((row) => row.application_number));

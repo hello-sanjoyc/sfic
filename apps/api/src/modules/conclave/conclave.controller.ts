@@ -6,14 +6,22 @@ import { sendError, sendSuccess } from "../common/api-response.js";
 import { emailService } from "../email/email.service.js";
 import type { ConclaveSettingsInput, RegionConclaveSettingsInput } from "./conclave.model.js";
 import { countEligibleForShortlisting } from "./conclave-eligibility.service.js";
+import { getConclaveStages, MISSING_CONCLAVE_MESSAGE } from "./conclave-stage.js";
 import { generateConclaveRankListPdf } from "./conclave-rank-list-pdf.js";
 import { createConclaveInvitationEmail, createTestInvitationEmail, TEST_INVITATION_RECIPIENT } from "./conclave-test-invitation.js";
-import { createRealConclaveInvitationBatch, getAlreadySentConclaveApplications, getConclaveInvitationMode, getConclaveInvitationStatus, recordDistrictTestInvitation, recordRealConclaveInvitationDelivery, recordStateTestInvitation } from "./conclave-invitation.service.js";
+import { ConclaveInvitationConflictError, createRealConclaveInvitationBatch, getConclaveInvitationMode, getConclaveInvitationStatus, getPendingConclaveApplications, recordDistrictTestInvitation, recordRealConclaveInvitationDelivery, recordStateTestInvitation } from "./conclave-invitation.service.js";
 import { confirmConclaveShortlist, getDistrictShortlist, getStateShortlist as readStateShortlist } from "./conclave-shortlist.service.js";
-import { ConclaveResultError, confirmDistrictRegionShortlist, confirmStateRegionShortlist, generateDistrictConclaveRanks, generateStateConclaveRanks, getDistrictConclaveResult, getStateConclaveResult, saveDistrictConclaveMarks, saveStateConclaveMarks, type DistrictConclaveMark } from "./conclave-result.service.js";
+import { ConclaveResultError, confirmDistrictRegionShortlist, confirmDistrictStateShortlist, confirmStateRegionShortlist, generateDistrictConclaveRanks, generateStateConclaveRanks, getDistrictConclaveResult, getStateConclaveResult, saveDistrictConclaveMarks, saveStateConclaveMarks, type DistrictConclaveMark } from "./conclave-result.service.js";
 import { generateRegionConclaveRanks, getRegionConclaveResult, saveRegionConclaveMarks } from "./conclave-region-result.service.js";
 import { getRegionInvitationState, getRegionInvitationStatus, recordRegionTestInvitation, reserveRegionRealInvitation } from "./conclave-region-invitation.service.js";
-import { getDistrictEvaluationStatus, getDistrictRankCards, getDistrictSettings, getRegionSettings, getStateEvaluationStatus, getStateRankCards, getStateSettings, saveDistrictSettings, saveRegionSettings, saveStateSettings } from "./conclave.service.js";
+import { DISTRICT_CONCLAVE_INCOMPLETE_MESSAGE, getDistrictConclaveCompletion, getDistrictEvaluationStatus, getDistrictRankCards, getDistrictSettings, getRegionSettings, getStateEvaluationStatus, getStateRankCards, getStateSettings, saveDistrictSettings, saveRegionSettings, saveStateSettings } from "./conclave.service.js";
+
+async function districtConclaveBlockReason(request: FastifyRequest, stateId: number) {
+    const stages = await getConclaveStages(pg(request), stateId);
+    return stages.districtEnabled && stages.stateEnabled &&
+        !(await getDistrictConclaveCompletion(pg(request), stateId)).ready
+        ? DISTRICT_CONCLAVE_INCOMPLETE_MESSAGE : null;
+}
 
 const regionCode = "EASTERN_REGION";
 const regionStates = ["west bengal", "bihar", "jharkhand"];
@@ -106,6 +114,11 @@ async function districtAccess(request: FastifyRequest, reply: FastifyReply) {
         sendError(request, reply, { message: "Access is not available for this district.", statusCode: 403 });
         return null;
     }
+    const stages = await getConclaveStages(pg(request), Number(district.state_id));
+    if (!stages.districtEnabled) {
+        sendError(request, reply, { message: stages.stateEnabled ? "District Conclave is disabled for this state." : MISSING_CONCLAVE_MESSAGE, statusCode: 409 });
+        return null;
+    }
     return id;
 }
 
@@ -121,15 +134,13 @@ async function stateAccess(request: FastifyRequest, reply: FastifyReply) {
         sendError(request, reply, { message: "Invalid state ID.", statusCode: 400 });
         return null;
     }
-    const result = await pg(request).query<{ name: string; district_evaluation: string | null }>(
+    const result = await pg(request).query<{ name: string }>(
         `WITH state_codes(name, code) AS (
             VALUES ('west bengal', 'WB'), ('bihar', 'BI'), ('jharkhand', 'JH')
          )
-         SELECT s.name_en AS name, flag.setting_value AS district_evaluation
+         SELECT s.name_en AS name
          FROM public.states s
          JOIN state_codes sc ON sc.name = LOWER(TRIM(s.name_en))
-         JOIN public.app_settings flag
-           ON flag.setting_key = 'JURY_DISTRICT_EVALUATION_' || sc.code AND flag.is_active = TRUE
          WHERE s.id = $1 AND s.is_active = TRUE`,
         [id],
     );
@@ -138,10 +149,14 @@ async function stateAccess(request: FastifyRequest, reply: FastifyReply) {
         sendError(request, reply, { message: "State Conclave not found.", statusCode: 404 });
         return null;
     }
-    if (state.district_evaluation?.trim().toLowerCase() !== "false" ||
-        (adminRole === "ADMIN_REGION" || adminRole === "REGION_ADMIN") && !regionStates.includes(state.name.trim().toLowerCase()) ||
+    if ((adminRole === "ADMIN_REGION" || adminRole === "REGION_ADMIN") && !regionStates.includes(state.name.trim().toLowerCase()) ||
         (adminRole === "ADMIN_STATE" || adminRole === "STATE_ADMIN") && access.stateId !== id) {
         sendError(request, reply, { message: "Access is not available for this State Conclave.", statusCode: 403 });
+        return null;
+    }
+    const stages = await getConclaveStages(pg(request), id);
+    if (!stages.stateEnabled) {
+        sendError(request, reply, { message: stages.districtEnabled ? "State Conclave is disabled for this state." : MISSING_CONCLAVE_MESSAGE, statusCode: 409 });
         return null;
     }
     return id;
@@ -219,14 +234,18 @@ async function confirmShortlist(request: FastifyRequest, reply: FastifyReply) {
     if (selectedCards.length !== applicationNumbers.length) {
         return sendError(request, reply, { message: "Selection includes an application that is not an eligible district rank holder.", statusCode: 400 });
     }
-    const shortlist = await confirmConclaveShortlist(pg(request), "district", id, admin(request).userId, selectedCards);
-    return sendSuccess(request, reply, { data: shortlist, message: "District shortlist confirmed." });
+    try {
+        const shortlist = await confirmConclaveShortlist(pg(request), "district", id, admin(request).userId, selectedCards);
+        return sendSuccess(request, reply, { data: shortlist, message: "District shortlist confirmed." });
+    } catch (error) { return resultRuleError(request, reply, error); }
 }
 
 async function getDistrictResult(request: FastifyRequest, reply: FastifyReply) {
     const id = await districtAccess(request, reply);
     if (id === null) return reply;
-    return sendSuccess(request, reply, { data: await getDistrictConclaveResult(pg(request), id), message: "District Conclave results fetched." });
+    const state = await pg(request).query<{ state_id: string }>("SELECT state_id::text FROM public.districts WHERE id = $1", [id]);
+    const stages = await getConclaveStages(pg(request), Number(state.rows[0].state_id));
+    return sendSuccess(request, reply, { data: { ...await getDistrictConclaveResult(pg(request), id), nextRound: stages.stateEnabled ? "state" : "region" }, message: "District Conclave results fetched." });
 }
 
 async function downloadDistrictResultRankList(request: FastifyRequest, reply: FastifyReply) {
@@ -266,12 +285,17 @@ async function downloadDistrictResultRankList(request: FastifyRequest, reply: Fa
 async function getStateResult(request: FastifyRequest, reply: FastifyReply) {
     const id = await stateAccess(request, reply);
     if (id === null) return reply;
-    return sendSuccess(request, reply, { data: await getStateConclaveResult(pg(request), id), message: "State Conclave results fetched." });
+    const blockReason = await districtConclaveBlockReason(request, id);
+    if (blockReason) return sendError(request, reply, { message: blockReason, statusCode: 409 });
+    const stages = await getConclaveStages(pg(request), id);
+    return sendSuccess(request, reply, { data: { ...await getStateConclaveResult(pg(request), id), sourceRound: stages.districtEnabled ? "district" : "screening" }, message: "State Conclave results fetched." });
 }
 
 async function downloadStateResultRankList(request: FastifyRequest, reply: FastifyReply) {
     const id = await stateAccess(request, reply);
     if (id === null) return reply;
+    const blockReason = await districtConclaveBlockReason(request, id);
+    if (blockReason) return sendError(request, reply, { message: blockReason, statusCode: 409 });
     const category = (request.params as { category: string }).category.toUpperCase();
     if (category !== "JUNIOR" && category !== "OPEN") {
         return sendError(request, reply, { message: "Invalid rank list category.", statusCode: 400 });
@@ -356,6 +380,9 @@ async function generateDistrictResultRanks(request: FastifyRequest, reply: Fasti
 async function confirmDistrictRegionSelection(request: FastifyRequest, reply: FastifyReply) {
     const id = await districtAccess(request, reply);
     if (id === null) return reply;
+    const state = await pg(request).query<{ state_id: string }>("SELECT state_id::text FROM public.districts WHERE id = $1", [id]);
+    const stages = await getConclaveStages(pg(request), Number(state.rows[0].state_id));
+    if (stages.stateEnabled) return sendError(request, reply, { message: "This state's next round is the State Conclave. Shortlist participants for State instead.", statusCode: 409 });
     const numbers = parseShortlistNumbers(request.body);
     if (!numbers) return sendError(request, reply, { message: "Select at least one ranked candidate for the Region Conclave.", statusCode: 400 });
     try {
@@ -365,9 +392,24 @@ async function confirmDistrictRegionSelection(request: FastifyRequest, reply: Fa
     }
 }
 
+async function confirmDistrictStateSelection(request: FastifyRequest, reply: FastifyReply) {
+    const id = await districtAccess(request, reply);
+    if (id === null) return reply;
+    const state = await pg(request).query<{ state_id: string }>("SELECT state_id::text FROM public.districts WHERE id = $1", [id]);
+    const stages = await getConclaveStages(pg(request), Number(state.rows[0].state_id));
+    if (!stages.stateEnabled) return sendError(request, reply, { message: "State Conclave is disabled for this state.", statusCode: 409 });
+    const numbers = parseShortlistNumbers(request.body);
+    if (!numbers) return sendError(request, reply, { message: "Select at least one ranked candidate for the State Conclave.", statusCode: 400 });
+    try {
+        return sendSuccess(request, reply, { data: { ...await confirmDistrictStateShortlist(pg(request), id, admin(request).userId, numbers), nextRound: "state" }, message: "State Conclave qualifiers saved." });
+    } catch (error) { return resultRuleError(request, reply, error); }
+}
+
 async function saveStateResultMarks(request: FastifyRequest, reply: FastifyReply) {
     const id = await stateAccess(request, reply);
     if (id === null) return reply;
+    const blockReason = await districtConclaveBlockReason(request, id);
+    if (blockReason) return sendError(request, reply, { message: blockReason, statusCode: 409 });
     const marks = parseDistrictMarks(request.body);
     if (!marks) return sendError(request, reply, { message: "Provide a mark from 0 to 50, with up to two decimal places, for each shortlisted candidate. Use null for an unmarked candidate.", statusCode: 400 });
     try {
@@ -380,6 +422,8 @@ async function saveStateResultMarks(request: FastifyRequest, reply: FastifyReply
 async function generateStateResultRanks(request: FastifyRequest, reply: FastifyReply) {
     const id = await stateAccess(request, reply);
     if (id === null) return reply;
+    const blockReason = await districtConclaveBlockReason(request, id);
+    if (blockReason) return sendError(request, reply, { message: blockReason, statusCode: 409 });
     try {
         return sendSuccess(request, reply, { data: await generateStateConclaveRanks(pg(request), id), message: "State Conclave ranks generated." });
     } catch (error) {
@@ -390,6 +434,8 @@ async function generateStateResultRanks(request: FastifyRequest, reply: FastifyR
 async function confirmStateRegionSelection(request: FastifyRequest, reply: FastifyReply) {
     const id = await stateAccess(request, reply);
     if (id === null) return reply;
+    const blockReason = await districtConclaveBlockReason(request, id);
+    if (blockReason) return sendError(request, reply, { message: blockReason, statusCode: 409 });
     const numbers = parseShortlistNumbers(request.body);
     if (!numbers) return sendError(request, reply, { message: "Select at least one ranked candidate for the Region Conclave.", statusCode: 400 });
     try {
@@ -516,9 +562,9 @@ async function getEligibleStateConclaves(request: FastifyRequest, reply: Fastify
          FROM state_codes sc
          JOIN public.states s ON LOWER(TRIM(s.name_en)) = sc.name AND s.is_active = TRUE
          JOIN public.app_settings flag
-           ON flag.setting_key = 'JURY_DISTRICT_EVALUATION_' || sc.code
+           ON flag.setting_key = 'JURY_STATE_EVALUATION_' || sc.code
           AND flag.is_active = TRUE
-          AND LOWER(TRIM(flag.setting_value)) = 'false'
+          AND LOWER(TRIM(flag.setting_value)) = 'true'
          WHERE ($1::bigint IS NULL OR s.id = $1)
          ORDER BY s.name_en`,
         [stateAdmin ? access.stateId : null],
@@ -555,8 +601,26 @@ async function getEligibleDistrictConclaveStates(request: FastifyRequest, reply:
          ORDER BY s.name_en`,
         [restrictedStateId],
     );
+    const unsupported = await pg(request).query<{ id: string; name: string }>(
+        `WITH state_codes(name, code) AS (
+            VALUES ('west bengal', 'WB'), ('bihar', 'BI'), ('jharkhand', 'JH')
+         )
+         SELECT s.id::text, s.name_en AS name
+         FROM state_codes sc
+         JOIN public.states s ON LOWER(TRIM(s.name_en)) = sc.name AND s.is_active = TRUE
+         LEFT JOIN public.app_settings district
+           ON district.setting_key = 'JURY_DISTRICT_EVALUATION_' || sc.code AND district.is_active = TRUE
+         LEFT JOIN public.app_settings state_flag
+           ON state_flag.setting_key = 'JURY_STATE_EVALUATION_' || sc.code AND state_flag.is_active = TRUE
+         WHERE ($1::bigint IS NULL OR s.id = $1)
+           AND COALESCE(LOWER(TRIM(district.setting_value)), 'false') <> 'true'
+           AND COALESCE(LOWER(TRIM(state_flag.setting_value)), 'false') <> 'true'
+         ORDER BY s.name_en`, [restrictedStateId]);
     return sendSuccess(request, reply, {
-        data: { states: result.rows.map((row) => ({ id: Number(row.id), name: row.name })) },
+        data: {
+            states: result.rows.map((row) => ({ id: Number(row.id), name: row.name })),
+            unsupportedStates: unsupported.rows.map((row) => ({ id: Number(row.id), name: row.name })),
+        },
         message: "Eligible District Conclave states fetched.",
     });
 }
@@ -582,22 +646,16 @@ async function getEligibleForShortlisting(request: FastifyRequest, reply: Fastif
         districtRestricted && (query.level === "State" || districtId === null || access.districtId !== districtId)) {
         return sendError(request, reply, { message: "Access is not available for this location.", statusCode: 403 });
     }
-    const eligibleState = await pg(request).query(
-        `WITH state_codes(name, code) AS (
-            VALUES ('west bengal', 'WB'), ('bihar', 'BI'), ('jharkhand', 'JH')
-         )
-         SELECT s.id FROM state_codes sc
-         JOIN public.states s ON LOWER(TRIM(s.name_en)) = sc.name AND s.is_active = TRUE
-         JOIN public.app_settings flag
-           ON flag.setting_key = 'JURY_DISTRICT_EVALUATION_' || sc.code
-          AND flag.is_active = TRUE AND LOWER(TRIM(flag.setting_value)) = $2
-         WHERE s.id = $1`,
-        [stateId, query.level === "District" ? "true" : "false"],
-    );
-    if (eligibleState.rows.length === 0) {
+    const stages = await getConclaveStages(pg(request), stateId);
+    if (!stages.districtEnabled && !stages.stateEnabled) {
+        return sendError(request, reply, { message: MISSING_CONCLAVE_MESSAGE, statusCode: 409 });
+    }
+    if (query.level === "District" ? !stages.districtEnabled : !stages.stateEnabled) {
         return sendError(request, reply, { message: "This state is not eligible for the selected Conclave level.", statusCode: 403 });
     }
-    const count = await countEligibleForShortlisting(pg(request), access, query.level, stateId, districtId);
+    const count = query.level === "State" && stages.districtEnabled
+        ? (await getStateRankCards(pg(request), stateId)).cards.length
+        : await countEligibleForShortlisting(pg(request), access, query.level, stateId, districtId);
     return sendSuccess(request, reply, { data: { count }, message: "Eligible for shortlisting count fetched." });
 }
 
@@ -618,7 +676,9 @@ async function saveState(request: FastifyRequest, reply: FastifyReply) {
 async function getStateStatus(request: FastifyRequest, reply: FastifyReply) {
     const id = await stateAccess(request, reply);
     if (id === null) return reply;
-    return sendSuccess(request, reply, { data: await getStateEvaluationStatus(pg(request), id), message: "State evaluation status fetched." });
+    const stages = await getConclaveStages(pg(request), id);
+    const status = stages.districtEnabled ? await getStateRankCards(pg(request), id) : await getStateEvaluationStatus(pg(request), id);
+    return sendSuccess(request, reply, { data: status, message: "State evaluation status fetched." });
 }
 
 async function getStateCards(request: FastifyRequest, reply: FastifyReply) {
@@ -649,13 +709,18 @@ async function confirmStateShortlist(request: FastifyRequest, reply: FastifyRepl
         return sendError(request, reply, { message: "Selection exceeds the configured State Conclave capacity.", statusCode: 400 });
     }
     const rankList = await getStateRankCards(pg(request), id);
+    if (rankList.blockReason) return sendError(request, reply, { message: rankList.blockReason, statusCode: 409 });
     const selectedNumbers = new Set(applicationNumbers);
     const selectedCards = rankList.cards.filter((card) => selectedNumbers.has(card.applicationNumber));
     if (selectedCards.length !== applicationNumbers.length) {
         return sendError(request, reply, { message: "Selection includes an application that is not an eligible state rank holder.", statusCode: 400 });
     }
-    const shortlist = await confirmConclaveShortlist(pg(request), "state", id, admin(request).userId, selectedCards);
-    return sendSuccess(request, reply, { data: shortlist, message: "State shortlist confirmed." });
+    const stages = await getConclaveStages(pg(request), id);
+    try {
+        const shortlist = await confirmConclaveShortlist(pg(request), "state", id, admin(request).userId, selectedCards,
+            stages.districtEnabled ? "district" : "screening");
+        return sendSuccess(request, reply, { data: shortlist, message: "State shortlist confirmed." });
+    } catch (error) { return resultRuleError(request, reply, error); }
 }
 
 async function downloadStateRankList(request: FastifyRequest, reply: FastifyReply) {
@@ -666,12 +731,15 @@ async function downloadStateRankList(request: FastifyRequest, reply: FastifyRepl
         return sendError(request, reply, { message: "Invalid rank list category.", statusCode: 400 });
     }
     const data = await getStateRankCards(pg(request), id);
+    if (data.blockReason) return sendError(request, reply, { message: data.blockReason, statusCode: 409 });
     const pdf = generateConclaveRankListPdf({
         category,
         districtName: "",
         stateName: data.stateName,
         cards: data.cards.filter((card) => card.category === category),
         scope: "State",
+        fullMarks: data.sourceRound === "district" ? 50 : 100,
+        heading: data.sourceRound === "district" ? `District Conclave qualifiers for State - ${category} Rank List` : undefined,
     });
     return reply.header("Content-Type", "application/pdf")
         .header("Content-Length", String(pdf.length))
@@ -711,6 +779,7 @@ async function sendStateTestInvitation(request: FastifyRequest, reply: FastifyRe
         return sendError(request, reply, { message: "Confirm this exact shortlist before preparing an invitation.", statusCode: 409 });
     }
     const rankList = await getStateRankCards(pg(request), id);
+    if (rankList.blockReason) return sendError(request, reply, { message: rankList.blockReason, statusCode: 409 });
     const selectedNumbers = new Set<string>(applicationNumbers);
     const selectedCards = rankList.cards.filter((card) => selectedNumbers.has(card.applicationNumber));
     if (selectedCards.length !== applicationNumbers.length) {
@@ -781,6 +850,9 @@ async function sendConclaveInvitation(request: FastifyRequest, reply: FastifyRep
         return sendError(request, reply, { message: "Confirm this exact shortlist before sending invitations.", statusCode: 409 });
     }
     const rankList = scope === "state" ? await getStateRankCards(pg(request), id) : await getDistrictRankCards(pg(request), id);
+    if (scope === "state" && "blockReason" in rankList && rankList.blockReason) {
+        return sendError(request, reply, { message: rankList.blockReason, statusCode: 409 });
+    }
     const selectedNumbers = new Set<string>(applicationNumbers);
     const selectedCards = rankList.cards.filter((card) => selectedNumbers.has(card.applicationNumber));
     if (selectedCards.length !== applicationNumbers.length) {
@@ -811,18 +883,26 @@ async function sendConclaveInvitation(request: FastifyRequest, reply: FastifyRep
         return sendSuccess(request, reply, { data: invitation, message: `Test invitation sent only to ${TEST_INVITATION_RECIPIENT}. No participants were emailed.` });
     }
 
-    const recipients = selectedCards.map((card) => ({ applicationNumber: card.applicationNumber, email: card.email.trim() }));
-    if (recipients.some((recipient) => !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(recipient.email))) {
+    const recipients = selectedCards.map((card) => ({ applicationNumber: card.applicationNumber, email: card.email?.trim() ?? "" }));
+    if (recipients.some((recipient) => recipient.email.length > 255 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(recipient.email))) {
         return sendError(request, reply, { message: "Every shortlisted participant must have a valid email address.", statusCode: 409 });
     }
-    const alreadySent = await getAlreadySentConclaveApplications(pg(request), scope, id, cleanedSubject, cleanedMessage, applicationNumbers);
-    const remaining = recipients.filter((recipient) => !alreadySent.has(recipient.applicationNumber));
-    if (remaining.length === 0) {
-        return sendError(request, reply, { message: "These invitations have already been sent to all selected participants.", statusCode: 409 });
+    const pending = await getPendingConclaveApplications(pg(request), scope, id, recipients);
+    if (pending.size > 0) {
+        return sendError(request, reply, { message: "A previous invitation attempt has pending deliveries. Check its delivery status before sending again.", statusCode: 409 });
     }
-    const sendId = await createRealConclaveInvitationBatch(pg(request), scope, id, admin(request).userId,
-        cleanedSubject, cleanedMessage, remaining);
-    for (const recipient of remaining) {
+    let sendId: number;
+    try {
+        sendId = await createRealConclaveInvitationBatch(pg(request), scope, id, admin(request).userId,
+            cleanedSubject, cleanedMessage, recipients);
+    } catch (cause) {
+        if (cause instanceof ConclaveInvitationConflictError) {
+            return sendError(request, reply, { message: cause.message, statusCode: 409 });
+        }
+        throw cause;
+    }
+    let deliveryRecordFailed = false;
+    for (const recipient of recipients) {
         let delivered = false;
         let deliveryError: string | null = null;
         try {
@@ -835,12 +915,20 @@ async function sendConclaveInvitation(request: FastifyRequest, reply: FastifyRep
             request.log.error(cause, `${scopeLabel} Conclave participant invitation failed`);
             deliveryError = "Email delivery failed.";
         }
-        await recordRealConclaveInvitationDelivery(pg(request), sendId, recipient.applicationNumber, delivered, deliveryError);
+        try {
+            await recordRealConclaveInvitationDelivery(pg(request), sendId, recipient.applicationNumber, delivered, deliveryError);
+        } catch (cause) {
+            request.log.error(cause, `${scopeLabel} Conclave invitation delivery status could not be recorded`);
+            deliveryRecordFailed = true;
+        }
+    }
+    if (deliveryRecordFailed) {
+        return sendError(request, reply, { message: "Invitations were attempted for every selected participant, but some delivery statuses could not be saved. Check delivery before sending again.", statusCode: 500 });
     }
     const invitation = await getConclaveInvitationStatus(pg(request), scope, id);
     return sendSuccess(request, reply, {
         data: invitation,
-        message: `${invitation?.deliveredCount ?? 0} of ${applicationNumbers.length} participant invitations delivered${invitation?.notDeliveredCount ? `; ${invitation.notDeliveredCount} not delivered` : ""}.`,
+        message: `${invitation?.deliveredCount ?? 0} of ${applicationNumbers.length} participant invitations accepted by the email service${invitation?.notDeliveredCount ? `; ${invitation.notDeliveredCount} still need an invitation` : ""}.`,
     });
 }
 
@@ -910,6 +998,7 @@ async function downloadRegionResultRankList(request: FastifyRequest, reply: Fast
         fullMarks: result.fullMarks,
         cards: ranked.map((candidate) => ({
             applicationNumber: candidate.applicationNumber, applicantName: candidate.name,
+            location: [candidate.districtName, candidate.stateName].filter(Boolean).join(", "),
             challengeCategory: candidate.challengeCategory, phone: candidate.phone, email: candidate.email,
             rank: candidate.conclaveRank, score: candidate.conclaveMark,
         })),
@@ -983,12 +1072,20 @@ async function sendRegionInvitation(request: FastifyRequest, reply: FastifyReply
     }
 
     const recipients = participants.map((candidate) => ({ applicationNumber: candidate.applicationNumber, email: candidate.email?.trim() ?? "" }));
-    if (recipients.some((recipient) => !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(recipient.email))) {
+    if (recipients.some((recipient) => recipient.email.length > 255 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(recipient.email))) {
         return sendError(request, reply, { message: "Every Region Conclave participant must have a valid email address.", statusCode: 409 });
     }
-    const reserved = await reserveRegionRealInvitation(pg(request), regionCode, admin(request).userId,
-        cleanedSubject, cleanedMessage, recipients);
-    if (!reserved) return sendError(request, reply, { message: "These invitations are already sent or reserved. Check delivery status before sending again.", statusCode: 409 });
+    let reserved: Awaited<ReturnType<typeof reserveRegionRealInvitation>>;
+    try {
+        reserved = await reserveRegionRealInvitation(pg(request), regionCode, admin(request).userId,
+            cleanedSubject, cleanedMessage, recipients);
+    } catch (cause) {
+        if (cause instanceof ConclaveInvitationConflictError) {
+            return sendError(request, reply, { message: cause.message, statusCode: 409 });
+        }
+        throw cause;
+    }
+    let deliveryRecordFailed = false;
     for (const recipient of reserved.recipients) {
         let delivered = false;
         let deliveryError: string | null = null;
@@ -1002,8 +1099,16 @@ async function sendRegionInvitation(request: FastifyRequest, reply: FastifyReply
             request.log.error(cause, "Region Conclave participant invitation failed");
             deliveryError = "Email delivery failed.";
         }
-        await recordRealConclaveInvitationDelivery(pg(request), reserved.sendId,
-            recipient.applicationNumber, delivered, deliveryError);
+        try {
+            await recordRealConclaveInvitationDelivery(pg(request), reserved.sendId,
+                recipient.applicationNumber, delivered, deliveryError);
+        } catch (cause) {
+            request.log.error(cause, "Region Conclave invitation delivery status could not be recorded");
+            deliveryRecordFailed = true;
+        }
+    }
+    if (deliveryRecordFailed) {
+        return sendError(request, reply, { message: "Invitations were attempted for every Region participant, but some delivery statuses could not be saved. Check delivery before sending again.", statusCode: 500 });
     }
     const invitation = await getRegionInvitationStatus(pg(request), regionCode);
     return sendSuccess(request, reply, {
@@ -1012,4 +1117,4 @@ async function sendRegionInvitation(request: FastifyRequest, reply: FastifyReply
     });
 }
 
-export const conclaveController = { downloadRankList, downloadStateRankList, downloadDistrictResultRankList, downloadStateResultRankList, downloadRegionResultRankList, getDistrict, getEligibleStateConclaves, getEligibleDistrictConclaveStates, getEligibleForShortlisting, getEvaluationStatus, getRankCards, getShortlist, confirmShortlist, getDistrictResult, saveDistrictResultMarks, generateDistrictResultRanks, confirmDistrictRegionSelection, getState, getStateCards, getStateShortlist, confirmStateShortlist, getStateResult, saveStateResultMarks, generateStateResultRanks, confirmStateRegionSelection, getStateStatus, saveDistrict, saveState, sendTestInvitation, sendStateTestInvitation, sendDistrictInvitation, sendStateInvitation, getRegion, saveRegion, getRegionResult, saveRegionResultMarks, generateRegionResultRanks, getRegionInvitations, sendRegionInvitation };
+export const conclaveController = { downloadRankList, downloadStateRankList, downloadDistrictResultRankList, downloadStateResultRankList, downloadRegionResultRankList, getDistrict, getEligibleStateConclaves, getEligibleDistrictConclaveStates, getEligibleForShortlisting, getEvaluationStatus, getRankCards, getShortlist, confirmShortlist, getDistrictResult, saveDistrictResultMarks, generateDistrictResultRanks, confirmDistrictRegionSelection, confirmDistrictStateSelection, getState, getStateCards, getStateShortlist, confirmStateShortlist, getStateResult, saveStateResultMarks, generateStateResultRanks, confirmStateRegionSelection, getStateStatus, saveDistrict, saveState, sendTestInvitation, sendStateTestInvitation, sendDistrictInvitation, sendStateInvitation, getRegion, saveRegion, getRegionResult, saveRegionResultMarks, generateRegionResultRanks, getRegionInvitations, sendRegionInvitation };

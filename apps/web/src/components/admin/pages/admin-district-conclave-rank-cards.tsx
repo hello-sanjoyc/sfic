@@ -13,6 +13,7 @@ import { endpoints } from "@/lib/endpoints";
 type RankCard = {
     applicationNumber: string;
     applicantName: string;
+    districtName?: string | null;
     email: string;
     phone: string;
     category: "JUNIOR" | "OPEN";
@@ -23,6 +24,8 @@ type RankCard = {
 
 type RankCardsResponse = {
     cards: RankCard[];
+    blockReason?: string | null;
+    sourceRound?: "screening" | "district";
     completed: number;
     districtName?: string;
     invitation: ConclaveInvitationStatus | null;
@@ -83,14 +86,6 @@ function formatConclaveDate(value: string) {
 function formatReportingTime(value: string) {
     const [hour, minute] = value.split(":").map(Number);
     return `${String(hour % 12 || 12).padStart(2, "0")}:${String(minute).padStart(2, "0")} ${hour >= 12 ? "PM" : "AM"}`;
-}
-
-function formatInvitationSentAt(value: string) {
-    return new Intl.DateTimeFormat("en-IN", {
-        day: "2-digit", month: "short", year: "numeric",
-        hour: "2-digit", minute: "2-digit", hour12: true,
-        timeZone: "Asia/Kolkata",
-    }).format(new Date(value));
 }
 
 function invitationMatchesShortlist(
@@ -159,7 +154,6 @@ export function AdminDistrictConclaveRankCardsPage({
     const [shortlistError, setShortlistError] = useState("");
     const [invitationDraft, setInvitationDraft] = useState<InvitationDraft | null>(null);
     const [sendingInvitation, setSendingInvitation] = useState(false);
-    const [invitationSent, setInvitationSent] = useState(false);
     const [invitationError, setInvitationError] = useState("");
     const [states, setStates] = useState<State[]>([]);
     const [districts, setDistricts] = useState<District[]>([]);
@@ -216,7 +210,6 @@ export function AdminDistrictConclaveRankCardsPage({
 
     function selectApplication(applicationNumber: string) {
         setShortlistError("");
-        setInvitationSent(false);
         setInvitationError("");
         if (selectedSet.has(applicationNumber)) {
             setSelectedApplications((current) => current.filter((item) => item !== applicationNumber));
@@ -229,7 +222,7 @@ export function AdminDistrictConclaveRankCardsPage({
     async function sendInvitation() {
         if (!canPrepareInvitation || !currentDraft?.subject.trim() || !currentDraft.body.trim() ||
             !selectedScopeId ||
-            sendingInvitation || invitationSent) return;
+            sendingInvitation) return;
         setSendingInvitation(true);
         setInvitationError("");
         try {
@@ -245,8 +238,6 @@ export function AdminDistrictConclaveRankCardsPage({
             if (result.deliveryMode !== invitationMode || invitationMode === "test" && result.recipient !== testInvitationRecipient)
                 throw new Error("Invitation delivery mode changed. Reload the page before sending again.");
             setData((current) => current ? { ...current, invitation: result } : current);
-            setInvitationSent(invitationMode === "test" || result.notDeliveredCount === 0);
-            if (result.notDeliveredCount > 0) setInvitationError(`${result.notDeliveredCount} participant invitation${result.notDeliveredCount === 1 ? " was" : "s were"} not delivered. Retry to send only those still pending.`);
         } catch (cause) {
             setInvitationError(cause instanceof Error ? cause.message : "Invitation could not be sent.");
         } finally {
@@ -358,7 +349,6 @@ export function AdminDistrictConclaveRankCardsPage({
         setEditingShortlist(edit);
         setShortlistError("");
         setInvitationDraft(null);
-        setInvitationSent(false);
         setInvitationError("");
         if (!selectedScopeId) {
             setData(null);
@@ -384,8 +374,6 @@ export function AdminDistrictConclaveRankCardsPage({
                 const available = new Set(result.cards.map((card) => card.applicationNumber));
                 const selected = savedShortlist?.applicationNumbers ?? [];
                 setSelectedApplications(selected.filter((number) => available.has(number)));
-                setInvitationSent(invitationMatchesShortlist(result.invitation, result.invitationMode, savedShortlist) &&
-                    (result.invitation?.deliveryMode === "test" || result.invitation?.notDeliveredCount === 0));
             }
         }).catch((cause) => {
             if (mounted) {
@@ -431,7 +419,7 @@ export function AdminDistrictConclaveRankCardsPage({
     ];
 
     return (
-        <AdminShell eyebrow="" title={invitationView ? `${scopeLabel} Conclave Invitation Email` : `${scopeLabel} Conclave Screening Round`}>
+        <AdminShell eyebrow="" title={invitationView ? `${scopeLabel} Conclave Invitation Email` : stateMode && data?.sourceRound === "district" ? "District Conclave qualifiers for State" : `${scopeLabel} Conclave Screening Round`}>
             <Link className="text-sm font-semibold text-blue-700 hover:underline" href={backHref}>
                 ← {scopeLabel} Conclave Dashboard
             </Link>
@@ -467,6 +455,10 @@ export function AdminDistrictConclaveRankCardsPage({
                 <p className="rounded-lg border border-red-200 bg-red-50 p-5 text-sm text-red-700" role="alert">
                     {error}
                 </p>
+            ) : data?.blockReason ? (
+                <p className="rounded-lg border border-amber-300 bg-amber-50 p-5 text-sm font-semibold text-amber-900" role="alert">
+                    {data.blockReason}
+                </p>
             ) : data ? (
                 <section className="grid gap-5">
                     <div>
@@ -496,16 +488,29 @@ export function AdminDistrictConclaveRankCardsPage({
                                 {shortlist ? <p className="font-bold text-blue-900">Confirmed shortlist: {shortlist.applicationNumbers.length} of {capacity} maximum participants</p>
                                     : <p className="text-sm text-amber-800">Confirm a shortlist before preparing the invitation email.</p>}
                                 <Link className="mt-2 inline-block text-sm font-semibold text-blue-700 underline" href={`${rankCardsHref}&edit=1`}>
-                                    {shortlist ? "Edit shortlisting" : "Go to Screening Round"}
+                                    {shortlist ? "Edit shortlisting" : data.sourceRound === "district" ? "Go to District qualifiers" : "Go to Screening Round"}
                                 </Link>
                             </div>
                         )}
                         <p className="mt-1 text-sm text-slate-600">
-                            {data.completed} of {data.total} {scope} evaluations completed · {data.pending} pending · {data.onEvaluation} in progress
+                            {data.sourceRound === "district" ? `${data.cards.length} District Conclave qualifiers available for State shortlisting` : `${data.completed} of ${data.total} ${scope} evaluations completed · ${data.pending} pending · ${data.onEvaluation} in progress`}
                         </p>
                     </div>
                     {downloadError && <p className="text-sm text-red-700" role="alert">{downloadError}</p>}
                     {invitationView && shortlist && <section className="rounded-lg border border-slate-200 bg-white p-5 shadow-sm">
+                        {currentInvitation && !invitationError && (
+                            <div className={`mb-5 rounded-xl border px-5 py-4 ${currentInvitation.deliveryMode === "test"
+                                ? "border-blue-300 bg-blue-50 text-blue-950"
+                                : currentInvitation.notDeliveredCount > 0
+                                    ? "border-amber-300 bg-amber-50 text-amber-950"
+                                    : "border-emerald-300 bg-emerald-50 text-emerald-950"}`} role="status">
+                                <p className="text-lg font-bold">
+                                    {currentInvitation.deliveryMode === "test" ? "Test invitation sent"
+                                        : currentInvitation.deliveredCount === 0 ? "Invitation could not be sent"
+                                            : `Invitation sent to ${currentInvitation.deliveredCount} applicant${currentInvitation.deliveredCount === 1 ? "" : "s"}`}
+                                </p>
+                            </div>
+                        )}
                         <div className="flex flex-wrap items-center justify-between gap-4">
                             <div>
                                 <h3 className="text-base font-bold text-slate-900">Invitation email</h3>
@@ -513,13 +518,6 @@ export function AdminDistrictConclaveRankCardsPage({
                                     {invitationView ? "Confirmed shortlist: " : "Select applicants in the Junior and Open rank lists. "}{selectedCards.length} selected
                                     {configuredSettings ? ` of ${capacity} maximum participants` : ""}.
                                 </p>
-                                {currentInvitation && (
-                                    <p className="mt-2 text-sm text-emerald-700" role="status">
-                                        {currentInvitation.deliveryMode === "test"
-                                            ? `Test invitation sent only to ${currentInvitation.recipient} on ${formatInvitationSentAt(currentInvitation.sentAt)}. No applicants were emailed in this send.`
-                                            : `${currentInvitation.deliveredCount} of ${currentInvitation.selectedCount} participant invitations delivered on ${formatInvitationSentAt(currentInvitation.sentAt)}${currentInvitation.notDeliveredCount ? `; ${currentInvitation.notDeliveredCount} not delivered.` : "."}`}
-                                    </p>
-                                )}
                             </div>
                         </div>
                         <div hidden={selectedCards.length === 0} id="invitation-email-panel">
@@ -547,21 +545,21 @@ export function AdminDistrictConclaveRankCardsPage({
                                 <label className="grid gap-1.5 text-sm font-semibold text-slate-700">
                                     Subject
                                     <input className="h-11 rounded-lg border border-slate-200 bg-white px-3 font-normal text-slate-700" maxLength={240}
-                                        onChange={(event) => { setInvitationDraft({ ...currentDraft, subject: event.target.value }); setInvitationSent(false); setInvitationError(""); }}
+                                        onChange={(event) => { setInvitationDraft({ ...currentDraft, subject: event.target.value }); setInvitationError(""); }}
                                         value={currentDraft.subject} />
                                 </label>
                                 <label className="grid gap-1.5 text-sm font-semibold text-slate-700">
                                     Invitation message
                                     <textarea className="min-h-64 w-full rounded-lg border border-slate-200 bg-white p-3 font-normal text-slate-700" maxLength={10000}
-                                        onChange={(event) => { setInvitationDraft({ ...currentDraft, body: event.target.value }); setInvitationSent(false); setInvitationError(""); }}
+                                        onChange={(event) => { setInvitationDraft({ ...currentDraft, body: event.target.value }); setInvitationError(""); }}
                                         value={currentDraft.body} />
                                 </label>
                                 {invitationError && <p className="text-sm text-red-700" role="alert">{invitationError}</p>}
                                 <div>
                                     <button className="rounded-lg bg-blue-700 px-4 py-2 text-sm font-semibold text-white hover:bg-blue-800 disabled:cursor-not-allowed disabled:bg-slate-300"
-                                        disabled={!canPrepareInvitation || !currentDraft.subject.trim() || !currentDraft.body.trim() || sendingInvitation || invitationSent}
+                                        disabled={!canPrepareInvitation || !currentDraft.subject.trim() || !currentDraft.body.trim() || sendingInvitation}
                                         onClick={() => void sendInvitation()} type="button">
-                                        {sendingInvitation ? "Sending invitations..." : invitationMode === "real" ? `Send to ${selectedCards.length} participant${selectedCards.length === 1 ? "" : "s"}` : "Send test invitation"}
+                                        {sendingInvitation ? "Sending invitations..." : invitationMode === "real" ? `Send to all ${selectedCards.length} participant${selectedCards.length === 1 ? "" : "s"}` : "Send test invitation"}
                                     </button>
                                 </div>
                             </div>
@@ -592,7 +590,17 @@ export function AdminDistrictConclaveRankCardsPage({
                                         </button>
                                     </div>
                                     <div className="mt-4 overflow-x-auto" hidden={!isExpanded} id={`rank-list-${category.downloadCode}`}>
-                                        <table className="w-full min-w-[1040px] text-left text-sm">
+                                        <table className={`w-full min-w-[1040px] text-left text-sm ${stateMode ? "" : "table-fixed"}`}>
+                                            {!stateMode && <colgroup>
+                                                <col className="w-[6%]" />
+                                                <col className="w-[7%]" />
+                                                <col className="w-[13%]" />
+                                                <col className="w-[11%]" />
+                                                <col className="w-[9%]" />
+                                                <col className="w-[23%]" />
+                                                <col className="w-[21%]" />
+                                                <col className="w-[10%]" />
+                                            </colgroup>}
                                             <thead className="border-b border-slate-200 bg-slate-50 text-xs font-bold uppercase text-slate-600">
                                                 <tr>
                                                     <th className="px-3 py-3" scope="col">Sl #</th>
@@ -602,7 +610,7 @@ export function AdminDistrictConclaveRankCardsPage({
                                                     <th className="px-3 py-3" scope="col">Category</th>
                                                     <th className="px-3 py-3" scope="col">Challenge Category</th>
                                                     <th className="px-3 py-3" scope="col">Phone / Email</th>
-                                                    <th className="px-3 py-3 text-right" scope="col">Score</th>
+                                                    <th className="px-3 py-3 text-right" scope="col">Score / {data.sourceRound === "district" ? 50 : 100}</th>
                                                 </tr>
                                             </thead>
                                             <tbody className="divide-y divide-slate-100">
@@ -620,9 +628,14 @@ export function AdminDistrictConclaveRankCardsPage({
                                                         </td>
                                                         <td className="px-3 py-3 font-semibold text-slate-900">#{card.rank}</td>
                                                         <td className="px-3 py-3 text-slate-700">{card.applicationNumber}</td>
-                                                        <td className="px-3 py-3 text-slate-700">{card.applicantName}</td>
+                                                        <td className="break-words px-3 py-3 text-slate-700">
+                                                            <span className="block">{card.applicantName}</span>
+                                                            {stateMode && data.sourceRound === "district" && card.districtName && (
+                                                                <span className="mt-1 block text-xs text-slate-500">District: {card.districtName}</span>
+                                                            )}
+                                                        </td>
                                                         <td className="px-3 py-3"><span className="rounded-full bg-blue-50 px-2.5 py-1 text-xs font-bold text-blue-800">{card.category}</span></td>
-                                                        <td className="px-3 py-3 text-slate-700">{card.challengeCategory ?? "—"}</td>
+                                                        <td className="break-words px-3 py-3 text-slate-700">{card.challengeCategory ?? "—"}</td>
                                                         <td className="px-3 py-3 text-slate-700">
                                                             <span className="block">{card.phone}</span>
                                                             <span className="block break-all text-slate-500">{card.email}</span>
@@ -631,7 +644,7 @@ export function AdminDistrictConclaveRankCardsPage({
                                                     </tr>
                                                 ))}
                                                 {cards.length === 0 && (
-                                                    <tr><td className="px-3 py-6 text-center text-slate-500" colSpan={8}>No qualifying completed evaluations yet.</td></tr>
+                                                    <tr><td className="px-3 py-6 text-center text-slate-500" colSpan={8}>{data.sourceRound === "district" ? "No District Conclave qualifiers have been selected yet." : "No qualifying completed evaluations yet."}</td></tr>
                                                 )}
                                             </tbody>
                                         </table>

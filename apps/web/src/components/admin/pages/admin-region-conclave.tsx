@@ -24,6 +24,8 @@ type SettingsForm = Omit<RegionSettings, "capacity"> & { capacity: string };
 type RegionCandidate = {
     applicationNumber: string;
     name: string;
+    districtName: string | null;
+    stateName: string;
     phone: string | null;
     email: string | null;
     challengeCategory: string | null;
@@ -347,7 +349,12 @@ function RoundContent() {
                             return <tr key={candidate.applicationNumber}>
                                 <td className="px-4 py-4 font-bold text-slate-900">{dirty || candidate.conclaveRank === null ? "—" : `#${candidate.conclaveRank}`}</td>
                                 <td className="px-4 py-4 text-slate-700">{candidate.applicationNumber}</td>
-                                <td className="px-4 py-4 font-semibold text-slate-900">{candidate.name}</td>
+                                <td className="px-4 py-4 font-semibold text-slate-900">
+                                    <span className="block">{candidate.name}</span>
+                                    <span className="mt-1 block text-xs font-normal text-slate-500">
+                                        {[candidate.districtName, candidate.stateName].filter(Boolean).join(", ")}
+                                    </span>
+                                </td>
                                 <td className="px-4 py-4 text-slate-700">{candidate.challengeCategory ?? "—"}</td>
                                 <td className="px-4 py-4 text-slate-700"><span className="block">{candidate.phone || "—"}</span><span className="block break-all text-slate-500">{candidate.email || "—"}</span></td>
                                 <td className="px-4 py-4"><input aria-label={`Conclave marks for ${candidate.name}`} className="h-10 w-28 rounded-lg border border-slate-300 px-3 text-right font-semibold text-slate-900 outline-none focus:ring-2 focus:ring-blue-200 disabled:bg-slate-50"
@@ -374,13 +381,6 @@ function regionInvitationDraft(settings: RegionSettings, mode: InvitationMode): 
     if (settings.additionalInstructions?.trim()) lines.push("", "Additional instructions:", settings.additionalInstructions.trim());
     lines.push("", `For assistance, contact ${settings.contactPerson} at ${settings.contactNumber}.`, "", "Regards,", "Seva First Innovation Challenge");
     return { subject: `${mode === "test" ? "[TEST] " : ""}Invitation to Region Conclave - Eastern Region`, body: lines.join("\n") };
-}
-
-function formatInvitationDate(value: string) {
-    return new Intl.DateTimeFormat("en-IN", {
-        day: "2-digit", month: "short", year: "numeric", hour: "2-digit", minute: "2-digit",
-        hour12: true, timeZone: "Asia/Kolkata",
-    }).format(new Date(value));
 }
 
 function Invitation() {
@@ -410,13 +410,9 @@ function Invitation() {
     const currentDraft = draft ?? (settings ? regionInvitationDraft(settings, mode) : null);
     const candidates = result?.candidates ?? [];
     const status = invitationState?.status ?? null;
-    const sameAttempt = Boolean(status && currentDraft && status.deliveryMode === mode &&
-        status.subject === currentDraft.subject.trim() && status.messageBody === currentDraft.body.trim() &&
-        status.applicationNumbers.length === candidates.length &&
-        candidates.every((candidate) => status.applicationNumbers.includes(candidate.applicationNumber)));
     const validEmails = candidates.every((candidate) => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(candidate.email?.trim() ?? ""));
     const canSend = Boolean(settings && currentDraft && candidates.length && candidates.length <= settings.capacity &&
-        currentDraft.subject.trim() && currentDraft.body.trim() && !sending && !sameAttempt &&
+        currentDraft.subject.trim() && currentDraft.body.trim() && !sending &&
         (mode === "test" || validEmails));
     async function send() {
         if (!canSend || !currentDraft) return;
@@ -440,12 +436,18 @@ function Invitation() {
         {loading ? <p className="rounded-lg border border-slate-200 bg-white p-5 text-sm text-slate-600" role="status">Loading Region invitation details...</p> :
         <section className="grid gap-5 rounded-xl border border-slate-200 bg-white p-5 shadow-sm sm:p-7">
             <div><h2 className="text-lg font-bold text-slate-900">Invitation Email</h2>
-                <p className="mt-1 text-sm text-slate-600">{candidates.length} Region Conclave participant{candidates.length === 1 ? "" : "s"} from the District and State Conclave rounds.</p></div>
-            {status && <p className="rounded-lg border border-blue-200 bg-blue-50 p-4 text-sm text-blue-900" role="status">
-                {status.deliveryMode === "test"
-                    ? `Test invitation sent only to ${status.recipient} on ${formatInvitationDate(status.sentAt)}. No participants were emailed.`
-                    : `${status.deliveredCount} of ${status.selectedCount} participant invitations accepted by the email service on ${formatInvitationDate(status.sentAt)}${status.notDeliveredCount ? `; ${status.notDeliveredCount} remain unconfirmed. Previously attempted addresses are not automatically retried.` : "."}`}
-            </p>}
+                <p className="mt-1 text-sm text-slate-600">{candidates.length} Region Conclave participant{candidates.length === 1 ? "" : "s"} from the enabled Conclave rounds.</p></div>
+            {status && !error && <div className={`rounded-xl border px-5 py-4 ${status.deliveryMode === "test"
+                ? "border-blue-300 bg-blue-50 text-blue-950"
+                : status.notDeliveredCount > 0
+                    ? "border-amber-300 bg-amber-50 text-amber-950"
+                    : "border-emerald-300 bg-emerald-50 text-emerald-950"}`} role="status">
+                <p className="text-lg font-bold">
+                    {status.deliveryMode === "test" ? "Test invitation sent"
+                        : status.deliveredCount === 0 ? "Invitation could not be sent"
+                            : `Invitation sent to ${status.deliveredCount} applicant${status.deliveredCount === 1 ? "" : "s"}`}
+                </p>
+            </div>}
             {!settings ? <p className="text-sm text-amber-800">Configure the <Link className="font-semibold underline" href={`${basePath}/settings`}>Region Conclave settings</Link> before sending invitations.</p> : <>
                 <p className="text-sm text-slate-600">{mode === "real"
                     ? "Sending will email every Region Conclave participant at the address shown below."
@@ -465,7 +467,7 @@ function Invitation() {
                 {error && <p className="text-sm text-red-700" role="alert">{error}</p>}
                 <div><button className="rounded-lg bg-blue-700 px-4 py-2.5 text-sm font-semibold text-white hover:bg-blue-800 disabled:cursor-not-allowed disabled:bg-slate-300"
                     disabled={!canSend} onClick={() => void send()} type="button">
-                    {sending ? "Sending invitations..." : mode === "real" ? `Send to ${candidates.length} participant${candidates.length === 1 ? "" : "s"}` : "Send test invitation"}
+                    {sending ? "Sending invitations..." : mode === "real" ? `Send to all ${candidates.length} participant${candidates.length === 1 ? "" : "s"}` : "Send test invitation"}
                 </button></div>
             </>}
             {error && !settings && <p className="text-sm text-red-700" role="alert">{error}</p>}

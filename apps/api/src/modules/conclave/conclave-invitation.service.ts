@@ -1,4 +1,4 @@
-import type { DatabasePool } from "../admin/admin.service.js";
+import type { DatabaseClient, DatabasePool } from "../admin/admin.service.js";
 import type { ShortlistScope } from "./conclave-shortlist.service.js";
 
 export type ConclaveInvitationMode = "test" | "real";
@@ -13,6 +13,8 @@ export type ConclaveInvitationStatus = {
 };
 
 const locationColumn = (scope: ShortlistScope) => scope === "state" ? "state_id" : "district_id";
+
+export class ConclaveInvitationConflictError extends Error {}
 
 export async function getConclaveInvitationMode(pg: DatabasePool): Promise<ConclaveInvitationMode> {
     const result = await pg.query<{ setting_value: string }>(
@@ -35,20 +37,24 @@ export async function getConclaveInvitationStatus(
     if (!send) return null;
     const deliveries = await pg.query<{ application_number: string; delivered: boolean }>(
         send.delivery_mode === "real"
-            ? `SELECT selected.application_number, BOOL_OR(selected.delivery_status = 'sent') AS delivered
-               FROM public.conclave_invitation_sends sends
-               JOIN public.conclave_invitation_send_applications selected ON selected.send_id = sends.id
-               WHERE sends.${locationColumn(scope)} = $1 AND sends.delivery_mode = 'real'
-                 AND sends.subject = $2 AND sends.message_body = $3
-                 AND selected.application_number IN (
-                     SELECT application_number FROM public.conclave_shortlisted_candidates
-                     WHERE scope_type = $4 AND ${locationColumn(scope)} = $1
-                 )
-               GROUP BY selected.application_number ORDER BY selected.application_number`
+            ? `SELECT shortlisted.application_number,
+                      EXISTS (
+                          SELECT 1
+                          FROM public.conclave_invitation_send_applications selected
+                          WHERE selected.send_id = $2::bigint
+                            AND selected.application_number = shortlisted.application_number
+                            AND LOWER(BTRIM(selected.recipient_email)) = LOWER(BTRIM(participant.email))
+                            AND selected.delivery_status = 'sent'
+                      ) AS delivered
+               FROM public.conclave_shortlisted_candidates shortlisted
+               JOIN public.participant_applications application ON application.id = shortlisted.application_id
+               JOIN public.participants participant ON participant.id = application.participant_id
+               WHERE shortlisted.scope_type = $3 AND shortlisted.${locationColumn(scope)} = $1
+               ORDER BY shortlisted.application_number`
             : `SELECT application_number, FALSE AS delivered
                FROM public.conclave_invitation_send_applications
                WHERE send_id = $1 ORDER BY application_number`,
-        send.delivery_mode === "real" ? [scopeId, send.subject, send.message_body, scope] : [send.id],
+        send.delivery_mode === "real" ? [scopeId, send.id, scope] : [send.id],
     );
     const deliveredCount = send.delivery_mode === "real" ? deliveries.rows.filter((row) => row.delivered).length : 0;
     return {
@@ -62,18 +68,22 @@ export async function getConclaveInvitationStatus(
     };
 }
 
-export async function getAlreadySentConclaveApplications(
-    pg: DatabasePool, scope: ShortlistScope, scopeId: number, subject: string, message: string, applicationNumbers: string[],
+export async function getPendingConclaveApplications(
+    pg: DatabaseClient, scope: ShortlistScope, scopeId: number,
+    recipients: Array<{ applicationNumber: string; email: string }>,
 ) {
     const result = await pg.query<{ application_number: string }>(
         `SELECT DISTINCT selected.application_number
          FROM public.conclave_invitation_sends sends
          JOIN public.conclave_invitation_send_applications selected ON selected.send_id = sends.id
          WHERE sends.${locationColumn(scope)} = $1 AND sends.delivery_mode = 'real'
-           AND sends.subject = $2 AND sends.message_body = $3
-           AND selected.delivery_status = 'sent'
-           AND selected.application_number = ANY($4::text[])`,
-        [scopeId, subject, message, applicationNumbers],
+           AND selected.delivery_status = 'pending'
+           AND (selected.application_number, LOWER(BTRIM(selected.recipient_email))) IN (
+               SELECT requested.application_number, LOWER(BTRIM(requested.email))
+               FROM UNNEST($2::text[], $3::text[]) AS requested(application_number, email)
+           )`,
+        [scopeId, recipients.map((recipient) => recipient.applicationNumber),
+            recipients.map((recipient) => recipient.email)],
     );
     return new Set(result.rows.map((row) => row.application_number));
 }
@@ -85,6 +95,27 @@ export async function createRealConclaveInvitationBatch(
     const client = await pg.connect();
     try {
         await client.query("BEGIN");
+        const location = await client.query<{ id: string }>(scope === "state"
+            ? "SELECT id::text FROM public.states WHERE id = $1 FOR UPDATE"
+            : "SELECT id::text FROM public.districts WHERE id = $1 FOR UPDATE", [scopeId]);
+        if (!location.rows[0]) throw new ConclaveInvitationConflictError("The Conclave location is no longer available. Reload before sending.");
+        const current = await client.query<{ application_number: string; email: string | null }>(`
+            SELECT shortlisted.application_number, participant.email
+            FROM public.conclave_shortlisted_candidates shortlisted
+            JOIN public.participant_applications application ON application.id = shortlisted.application_id
+            JOIN public.participants participant ON participant.id = application.participant_id
+            WHERE shortlisted.scope_type = $2 AND shortlisted.${locationColumn(scope)} = $1
+            FOR SHARE OF participant`,
+            [scopeId, scope],
+        );
+        const currentEmails = new Map(current.rows.map((row) => [row.application_number, row.email?.trim().toLowerCase()]));
+        if (current.rows.length !== recipients.length || currentEmails.size !== recipients.length || recipients.some((recipient) =>
+            currentEmails.get(recipient.applicationNumber) !== recipient.email.trim().toLowerCase())) {
+            throw new ConclaveInvitationConflictError("The shortlist or an applicant email address changed. Reload before sending.");
+        }
+        if ((await getPendingConclaveApplications(client, scope, scopeId, recipients)).size > 0) {
+            throw new ConclaveInvitationConflictError("An invitation for a current recipient is still pending. Check delivery before retrying.");
+        }
         const send = await client.query<{ id: string }>(
             `INSERT INTO public.conclave_invitation_sends
                 (${locationColumn(scope)}, sent_by_user_id, test_recipient, subject, message_body, delivery_mode)
@@ -113,8 +144,8 @@ export async function recordRealConclaveInvitationDelivery(
 ) {
     await pg.query(
         `UPDATE public.conclave_invitation_send_applications
-         SET delivery_status = $3,
-             delivered_at = CASE WHEN $3 = 'sent' THEN NOW() ELSE NULL END,
+         SET delivery_status = $3::text,
+             delivered_at = CASE WHEN $3::text = 'sent' THEN NOW() ELSE NULL END,
              delivery_error = $4
          WHERE send_id = $1 AND application_number = $2`,
         [sendId, applicationNumber, delivered ? "sent" : "failed", errorMessage],
