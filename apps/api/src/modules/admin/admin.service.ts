@@ -2399,20 +2399,27 @@ async function validateConclaveFlagChange(
     }
     if (previousValue !== undefined && previousValue.trim().toLowerCase() !== next.value) {
         const stateName = { BI: "bihar", JH: "jharkhand", WB: "west bengal" }[match[2] as "BI" | "JH" | "WB"];
+        // District selections and invitations are expected before a State Conclave is enabled.
+        // Once anyone has advanced to Region, changing the route would hide that progress.
+        const enablingStateAfterDistrict = match[1] === "STATE" && next.value === "true" && otherEnabled;
         const progress = await pg.query<{ exists: boolean }>(`
             SELECT EXISTS (
                 SELECT 1 FROM public.conclave_shortlisted_candidates shortlisted
                 JOIN public.states state ON state.id = shortlisted.state_id
                 WHERE LOWER(TRIM(state.name_en)) = $1
+                  ${enablingStateAfterDistrict ? "AND shortlisted.region_shortlisted_at IS NOT NULL" : ""}
             ) OR EXISTS (
                 SELECT 1 FROM public.conclave_invitation_sends sends
                 JOIN public.conclave_invitation_send_applications recipient ON recipient.send_id = sends.id
                 JOIN public.participant_applications application ON application.application_number = recipient.application_number
                 JOIN public.states state ON state.id = application.state_id
                 WHERE LOWER(TRIM(state.name_en)) = $1
+                  ${enablingStateAfterDistrict ? "AND sends.region_code IS NOT NULL" : ""}
             ) AS exists`, [stateName]);
         if (progress.rows[0]?.exists) {
-            throw new AdminRuleError("This state has Conclave selections or invitation history. Reconcile those participants before changing round flags.", 409);
+            throw new AdminRuleError(enablingStateAfterDistrict
+                ? "This state has Regional selections or invitation history. Reconcile those participants before enabling the State Conclave."
+                : "This state has Conclave selections or invitation history. Reconcile those participants before changing round flags.", 409);
         }
         if (match[1] === "DISTRICT") {
             const screening = await pg.query<{ exists: boolean }>(`

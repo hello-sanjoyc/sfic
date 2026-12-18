@@ -17,6 +17,7 @@ import {
     JURY_SESSION_KEY,
     JuryShell,
 } from "@/components/jury/common/jury-shell";
+import { ParticipantCategoryBadge } from "@/components/jury/common/participant-category-badge";
 import { ApiRequestError, apiClient } from "@/lib/api-client";
 import { appConfig } from "@/lib/app-config";
 import { endpoints } from "@/lib/endpoints";
@@ -580,12 +581,12 @@ export function JuryApplicationEvaluatePage({
                                 label="Full Name"
                                 value={application.participant?.fullName}
                             />
-                            <SummaryField
-                                label="Participant Category"
-                                value={localizedName(
-                                    application.participantCategory?.name,
-                                )}
-                            />
+                            <div className="min-w-0">
+                                <p className="text-xs font-bold uppercase text-slate-500">Participant Category</p>
+                                <div className="mt-1">
+                                    <ParticipantCategoryBadge value={localizedName(application.participantCategory?.name)} />
+                                </div>
+                            </div>
                             <SummaryField
                                 label="Participation Mode"
                                 value={application.participationMode}

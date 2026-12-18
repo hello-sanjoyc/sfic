@@ -7,11 +7,19 @@ import type { Pool } from "./jury.dashboard.js";
 const past = new Date(Date.now() - 60_000).toISOString();
 const future = new Date(Date.now() + 60_000).toISOString();
 
-function jury(scope: "District" | "State") {
+function jury(scope: "District" | "State" | "Region") {
     return {
         jury: { scope, state_name: "West Bengal", district_id: scope === "District" ? "1" : null },
     } as LoadedJuryScope;
 }
+
+test("Region profiles do not open jury evaluations", async () => {
+    const pg: Pool = { async query() { throw new Error("Region access must not query state deadlines."); } };
+    const access = await getJuryAccess(pg, jury("Region"));
+    assert.equal(access.level, "Region");
+    assert.equal(access.isOpen, false);
+    assert.match(access.message, /not configured/);
+});
 
 function settingsPool(settings: Record<string, string>): Pool {
     return {

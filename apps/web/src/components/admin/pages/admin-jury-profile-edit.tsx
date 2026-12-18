@@ -11,6 +11,7 @@ export type EditableJury = {
   categories?: string[];
   city?: string | null;
   designation?: string | null;
+  district_id?: number | string | null;
   email: string;
   full_name: string;
   id?: number | string;
@@ -18,10 +19,13 @@ export type EditableJury = {
   organisation_name?: string | null;
   pin_code?: string | null;
   professional_experience_years?: number | null;
+  scope: "Region" | "State" | "District";
+  state_id?: number | string | null;
   status: string;
 };
 
 type LookupItem = { id: number; name: { en: string } };
+type JuryLookups = { challengeCategories: LookupItem[]; districts: Array<LookupItem & { stateId: number }>; states: LookupItem[] };
 type StoredAdmin = { actor?: string; admin?: { role?: string } };
 type AppSetting = { key: string; value: string };
 
@@ -46,7 +50,7 @@ export function AdminJuryProfileEdit({ jury, juryId, onSaved }: { jury: Editable
   const invitationPending = jury.status === "Invitation pending";
   const [canEditAll, setCanEditAll] = useState(false);
   const [isOpen, setIsOpen] = useState(false);
-  const [lookups, setLookups] = useState<LookupItem[]>([]);
+  const [lookups, setLookups] = useState<JuryLookups | null>(null);
   const [maxCategories, setMaxCategories] = useState(DEFAULT_MAX_CATEGORIES);
   const [categories, setCategories] = useState<string[]>(jury.categories ?? []);
   const [isActive, setIsActive] = useState(jury.status === "Active");
@@ -59,15 +63,19 @@ export function AdminJuryProfileEdit({ jury, juryId, onSaved }: { jury: Editable
   const [address, setAddress] = useState(jury.address ?? "");
   const [city, setCity] = useState(jury.city ?? "");
   const [pinCode, setPinCode] = useState(jury.pin_code ?? "");
+  const [scope, setScope] = useState<EditableJury["scope"]>(jury.scope);
+  const [stateId, setStateId] = useState(jury.state_id == null ? "" : String(jury.state_id));
+  const [districtId, setDistrictId] = useState(jury.district_id == null ? "" : String(jury.district_id));
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
   const [isSaving, setIsSaving] = useState(false);
+  const categoryLimit = scope === "District" ? maxCategories : null;
 
   useEffect(() => setCanEditAll(isSuperAdmin()), []);
   useEffect(() => {
-    if (!isOpen || lookups.length) return;
-    apiClient.get<{ challengeCategories: LookupItem[] }>(endpoints.common.lookups).then((result) => setLookups(result.challengeCategories)).catch(() => setError("Unable to load challenge categories."));
-  }, [isOpen, lookups.length]);
+    if (!isOpen || lookups) return;
+    apiClient.get<JuryLookups>(endpoints.common.lookups).then(setLookups).catch(() => setError("Unable to load jury form options."));
+  }, [isOpen, lookups]);
   useEffect(() => {
     if (!isOpen) return;
     apiClient.get<AppSetting[]>(endpoints.common.appSettings).then((settings) => {
@@ -80,25 +88,28 @@ export function AdminJuryProfileEdit({ jury, juryId, onSaved }: { jury: Editable
     setCategories(jury.categories ?? []); setIsActive(jury.status === "Active"); setFullName(jury.full_name); setEmail(jury.email); setMobile(jury.mobile);
     setOrganisation(jury.organisation_name ?? ""); setDesignation(jury.designation ?? ""); setExperience(jury.professional_experience_years?.toString() ?? "");
     setAddress(jury.address ?? ""); setCity(jury.city ?? ""); setPinCode(jury.pin_code ?? ""); setError("");
+    setScope(jury.scope); setStateId(jury.state_id == null ? "" : String(jury.state_id)); setDistrictId(jury.district_id == null ? "" : String(jury.district_id));
   };
   const close = () => { reset(); setIsOpen(false); };
-  const toggleCategory = (name: string) => setCategories((current) => current.includes(name) ? current.filter((item) => item !== name) : current.length < maxCategories ? [...current, name] : current);
+  const toggleCategory = (name: string) => setCategories((current) => current.includes(name) ? current.filter((item) => item !== name) : categoryLimit === null || current.length < categoryLimit ? [...current, name] : current);
 
   const experienceValid = experience === "" || (/^\d{1,3}$/.test(experience) && Number(experience) <= 100);
   const adminFieldsValid = !canEditAll || (fullName.trim() && /^\S+@\S+\.\S+$/.test(email) && mobile.replace(/\D/g, "").length === 10 && experienceValid && (pinCode === "" || /^\d{6}$/.test(pinCode)));
-  const canSave = Boolean(categories.length > 0 && adminFieldsValid);
+  const stateValid = scope === "Region" || Boolean(lookups?.states.some((item) => String(item.id) === stateId));
+  const districtValid = scope !== "District" || Boolean(lookups?.districts.some((item) => String(item.id) === districtId && String(item.stateId) === stateId));
+  const canSave = Boolean(categories.length > 0 && (categoryLimit === null || categories.length <= categoryLimit) && adminFieldsValid && (!canEditAll || (stateValid && districtValid)));
 
   const save = async (event: React.FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     if (!canSave) return;
-    const categoryIds = categories.map((name) => lookups.find((item) => item.name.en === name)?.id).filter((id): id is number => Boolean(id));
+    const categoryIds = categories.map((name) => lookups?.challengeCategories.find((item) => item.name.en === name)?.id).filter((id): id is number => Boolean(id));
     if (categoryIds.length !== categories.length) { setError("A selected category is not available. Please refresh and try again."); return; }
     setError(""); setNotice(""); setIsSaving(true);
     try {
       await apiClient.patch(endpoints.jury.adminProfile(juryId), {
         categoryIds,
         ...(invitationPending ? {} : { isActive }),
-        ...(canEditAll ? { address: address.trim(), city: city.trim(), designation: designation.trim(), email: email.trim(), fullName: fullName.trim(), mobile: mobile.trim(), organisationName: organisation.trim(), pinCode: pinCode.trim(), professionalExperienceYears: experience === "" ? null : Number(experience) } : {}),
+        ...(canEditAll ? { address: address.trim(), city: city.trim(), designation: designation.trim(), districtId: scope === "District" ? Number(districtId) : null, email: email.trim(), fullName: fullName.trim(), mobile: mobile.trim(), organisationName: organisation.trim(), pinCode: pinCode.trim(), professionalExperienceYears: experience === "" ? null : Number(experience), scope, stateId: scope === "Region" ? null : Number(stateId) } : {}),
       });
       setNotice("Jury profile updated."); setIsOpen(false); onSaved();
     } catch (requestError) {
@@ -119,6 +130,34 @@ export function AdminJuryProfileEdit({ jury, juryId, onSaved }: { jury: Editable
       </div>
 
       {canEditAll && <div className="grid gap-4 sm:grid-cols-2">
+        <label className="grid gap-1.5 text-sm font-bold text-slate-700">Jury level
+          <select className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2.5 font-normal outline-none focus:border-blue-600" onChange={(event) => {
+            const nextScope = event.target.value as EditableJury["scope"];
+            setScope(nextScope);
+            if (nextScope === "Region") setStateId("");
+            if (nextScope !== "District") setDistrictId("");
+          }} value={scope}>
+            <option value="Region">Region</option>
+            <option value="State">State</option>
+            <option value="District">District</option>
+          </select>
+        </label>
+        {scope === "Region" ? (
+          <label className="grid gap-1.5 text-sm font-bold text-slate-700">Region<input className="w-full rounded-lg border border-slate-300 bg-slate-100 px-3 py-2.5 font-normal" disabled value="Eastern Region" /></label>
+        ) : (
+          <label className="grid gap-1.5 text-sm font-bold text-slate-700">State
+            <select className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2.5 font-normal outline-none focus:border-blue-600" onChange={(event) => { setStateId(event.target.value); setDistrictId(""); }} required value={stateId}>
+              <option value="">Select state</option>
+              {(lookups?.states ?? []).map((item) => <option key={item.id} value={item.id}>{item.name.en}</option>)}
+            </select>
+          </label>
+        )}
+        {scope === "District" && <label className="grid gap-1.5 text-sm font-bold text-slate-700">District
+          <select className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2.5 font-normal outline-none focus:border-blue-600" onChange={(event) => setDistrictId(event.target.value)} required value={districtId}>
+            <option value="">Select district</option>
+            {(lookups?.districts ?? []).filter((item) => String(item.stateId) === stateId).map((item) => <option key={item.id} value={item.id}>{item.name.en}</option>)}
+          </select>
+        </label>}
         <TextField label="Full name" onChange={setFullName} value={fullName} />
         <TextField label="Email address" onChange={setEmail} type="email" value={email} />
         <TextField inputMode="numeric" label="Mobile phone" maxLength={10} onChange={(value) => setMobile(value.replace(/\D/g, ""))} value={mobile} />
@@ -131,14 +170,15 @@ export function AdminJuryProfileEdit({ jury, juryId, onSaved }: { jury: Editable
       </div>}
 
       <fieldset>
-        <legend className="text-sm font-bold text-slate-700">Challenge categories <span className="font-normal text-slate-500">(select 1 to {maxCategories})</span></legend>
+        <legend className="text-sm font-bold text-slate-700">Challenge categories <span className="font-normal text-slate-500">{categoryLimit === null ? "(select one or more)" : `(select 1 to ${categoryLimit})`}</span></legend>
         <div className="mt-2 grid gap-2 sm:grid-cols-2">
-          {(lookups.length ? lookups.map((item) => item.name.en) : categories).map((name) => {
-            const selected = categories.includes(name); const unavailable = !selected && categories.length >= maxCategories;
+          {(lookups?.challengeCategories.length ? lookups.challengeCategories.map((item) => item.name.en) : categories).map((name) => {
+            const selected = categories.includes(name); const unavailable = !selected && categoryLimit !== null && categories.length >= categoryLimit;
             return <label className={`flex cursor-pointer items-center gap-3 rounded-lg border p-3 text-sm font-semibold transition ${selected ? "border-blue-600 bg-blue-50 text-blue-800" : unavailable ? "cursor-not-allowed border-slate-100 bg-slate-50 text-slate-400" : "border-slate-200 text-slate-700 hover:border-blue-300"}`} key={name}><input checked={selected} className="size-4" disabled={unavailable} onChange={() => toggleCategory(name)} type="checkbox" />{name}</label>;
           })}
         </div>
         {categories.length === 0 && <p className="mt-2 text-xs font-semibold text-rose-600">Select at least one category.</p>}
+        {categoryLimit !== null && categories.length > categoryLimit && <p className="mt-2 text-xs font-semibold text-rose-600">District juries can have up to {categoryLimit} categories. Remove a selection to save.</p>}
       </fieldset>
 
       <fieldset disabled={invitationPending}>

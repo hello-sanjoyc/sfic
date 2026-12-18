@@ -3,29 +3,20 @@
 import { Building2, FileText, Tags, User, Users } from "lucide-react";
 import { useEffect, useState } from "react";
 import { JURY_SESSION_KEY, JuryShell } from "@/components/jury/common/jury-shell";
+import { ParticipantCategoryBadge } from "@/components/jury/common/participant-category-badge";
 import { apiClient } from "@/lib/api-client";
 import { endpoints } from "@/lib/endpoints";
 
 type CountRow = { count: number; key: string; label: string };
 type CountCard = CountRow & { detail: string };
-type CategoryCountRow = CountRow & {
-  evaluated: number;
-  onEvaluation: number;
-  recommended: number;
-  rejected: number;
-  reviewed: number;
-  viewed: number;
-};
 
 type JuryDashboardResponse = {
   cards: CountCard[];
-  challengeCategories: CategoryCountRow[];
-  districts: CountRow[];
   organisationTypes: CountRow[];
   scope: {
     categories: string[];
     district: string | null;
-    scope: "State" | "District";
+    scope: "Region" | "State" | "District";
     state: string;
   };
 };
@@ -55,12 +46,14 @@ function MetricCard({
   accent,
   detail,
   icon: Icon,
+  highlightLabel = false,
   label,
   value,
 }: {
   accent: string;
   detail: string;
   icon: typeof FileText;
+  highlightLabel?: boolean;
   label: string;
   value: string;
 }) {
@@ -71,115 +64,12 @@ function MetricCard({
       </div>
       <div className="min-w-0">
         <p className="break-words text-xl font-black leading-tight sm:text-2xl">{value}</p>
-        <p className="break-words text-sm font-medium leading-snug text-slate-600">{label}</p>
+        {highlightLabel ? (
+          <div className="mt-1"><ParticipantCategoryBadge value={label} /></div>
+        ) : (
+          <p className="break-words text-sm font-medium leading-snug text-slate-600">{label}</p>
+        )}
         <p className="mt-2 text-xs font-semibold text-slate-500">{detail}</p>
-      </div>
-    </div>
-  );
-}
-
-function CountTable({
-  countHeader,
-  nameHeader,
-  rows,
-}: {
-  countHeader: string;
-  nameHeader: string;
-  rows: CountRow[];
-}) {
-  return (
-    <div className="min-w-0 overflow-hidden rounded-lg border border-slate-200 bg-white shadow-sm">
-      <div className="overflow-x-auto">
-        <table className="w-full min-w-[24rem] border-collapse text-left text-sm">
-          <thead className="bg-slate-50 text-xs font-black uppercase tracking-wide text-slate-600">
-            <tr>
-              <th className="px-5 py-4">{nameHeader}</th>
-              <th className="px-5 py-4 text-center">{countHeader}</th>
-            </tr>
-          </thead>
-          <tbody className="divide-y divide-slate-200">
-            {rows.length === 0 && (
-              <tr>
-                <td className="px-5 py-4 text-slate-500" colSpan={2}>
-                  Nothing to show yet.
-                </td>
-              </tr>
-            )}
-            {rows.map((row) => (
-              <tr className="text-slate-700" key={row.key}>
-                <td className="px-5 py-4 font-semibold text-[#0b1f3a]">{row.label}</td>
-                <td className="px-5 py-4 text-center font-black text-[#0b1f3a]">{row.count}</td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
-      </div>
-    </div>
-  );
-}
-
-const categoryColumns: Array<{ key: keyof CategoryCountRow; label: string }> = [
-  { key: "count", label: "Total" },
-  { key: "viewed", label: "Viewed" },
-  { key: "onEvaluation", label: "On Evaluation" },
-  { key: "evaluated", label: "Evaluated" },
-  { key: "recommended", label: "Eligible for shortlisting" },
-  { key: "rejected", label: "Not eligible and rejected" },
-];
-
-function CategoryCountTable({ rows }: { rows: CategoryCountRow[] }) {
-  return (
-    <div className="min-w-0 overflow-hidden rounded-lg border border-slate-200 bg-white shadow-sm">
-      <div className="overflow-x-auto">
-        <table className="w-full min-w-[64rem] table-fixed border-collapse text-left text-sm">
-          <colgroup>
-            <col className="w-64" />
-            {categoryColumns.map((column) => (
-              <col key={column.key} />
-            ))}
-          </colgroup>
-          <thead className="bg-slate-50 text-xs font-black uppercase tracking-wide text-slate-600">
-            <tr>
-              <th className="px-5 py-4">Category Name</th>
-              {categoryColumns.map((column) => (
-                <th className="whitespace-nowrap px-2 py-4 text-center" key={column.key}>
-                  {column.label}
-                </th>
-              ))}
-            </tr>
-          </thead>
-          <tbody className="divide-y divide-slate-200">
-            {rows.length === 0 && (
-              <tr>
-                <td className="px-5 py-4 text-slate-500" colSpan={categoryColumns.length + 1}>
-                  Nothing to show yet.
-                </td>
-              </tr>
-            )}
-            {rows.map((row) => (
-              <tr className="text-slate-700" key={row.key}>
-                <td className="px-5 py-4 font-semibold text-[#0b1f3a]">{row.label}</td>
-                {categoryColumns.map((column) => (
-                  <td className="px-2 py-4 text-center font-black text-[#0b1f3a]" key={column.key}>
-                    {row[column.key] as number}
-                  </td>
-                ))}
-              </tr>
-            ))}
-          </tbody>
-          {rows.length > 0 && (
-            <tfoot className="border-t-2 border-slate-300 bg-slate-50">
-              <tr>
-                <td className="px-5 py-4 text-xs font-black uppercase tracking-wide text-slate-600">Total</td>
-                {categoryColumns.map((column) => (
-                  <td className="px-2 py-4 text-center font-black text-[#0b1f3a]" key={column.key}>
-                    {rows.reduce((sum, row) => sum + (row[column.key] as number), 0)}
-                  </td>
-                ))}
-              </tr>
-            </tfoot>
-          )}
-        </table>
       </div>
     </div>
   );
@@ -238,7 +128,7 @@ export function JuryDashboardPage() {
       {scope && (
         <div className="flex flex-wrap items-center gap-2 text-sm font-normal text-slate-600">
           <span>
-            Showing submitted applications from{" "}
+            {scope.scope === "Region" ? "Showing Region Conclave participants from " : "Showing submitted applications from "}
             <span className="font-bold text-[#0b1f3a]">{location}</span>
             {scope.categories.length > 0 ? " in" : "."}
           </span>
@@ -262,6 +152,7 @@ export function JuryDashboardPage() {
               accent={style.accent}
               detail={card.detail}
               icon={style.icon}
+              highlightLabel={card.key === "junior" || card.key === "open"}
               key={card.key}
               label={card.label}
               value={String(card.count)}
@@ -286,17 +177,6 @@ export function JuryDashboardPage() {
         </div>
       </section>
 
-      {scope?.scope === "State" && (
-        <section className="w-full min-w-0">
-          <h2 className="mb-4 text-lg font-black text-[#0b1f3a]">District wise count</h2>
-          <CountTable countHeader="Count" nameHeader="District" rows={data?.districts ?? []} />
-        </section>
-      )}
-
-      <section className="w-full min-w-0">
-        <h2 className="mb-4 text-lg font-black text-[#0b1f3a]">Challenge Category wise count</h2>
-        <CategoryCountTable rows={data?.challengeCategories ?? []} />
-      </section>
     </JuryShell>
   );
 }

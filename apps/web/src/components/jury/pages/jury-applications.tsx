@@ -15,6 +15,7 @@ import {
 import Link from "next/link";
 import { useEffect, useState } from "react";
 import { JURY_SESSION_KEY, JuryShell } from "@/components/jury/common/jury-shell";
+import { ParticipantCategoryBadge } from "@/components/jury/common/participant-category-badge";
 import { apiClient } from "@/lib/api-client";
 import { endpoints } from "@/lib/endpoints";
 import { juryRecommendationLabel } from "@/lib/jury-recommendation";
@@ -26,6 +27,7 @@ type Application = {
   evaluationStatus: EvaluationStatus;
   id: number;
   number: string;
+  participantCategory: string | null;
   recommendation: string;
   totalScore: number | null;
   state: string;
@@ -41,6 +43,7 @@ type JuryApplicationApiItem = {
   district?: string | null;
   evaluationStatus?: EvaluationStatus;
   id?: number | string | null;
+  participantCategory?: string | null;
   recommendation?: string | null;
   totalScore?: number | null;
   state?: string | null;
@@ -49,6 +52,7 @@ type JuryApplicationApiItem = {
 type JuryApplicationsResponse = {
   applications: JuryApplicationApiItem[];
   currentEvaluation: { applicationId: number; applicationNumber: string } | null;
+  juryScope: "District" | "State" | "Region";
   submission: { deadline: string | null; isClosed: boolean; isOpen: boolean; message: string; startDate: string | null };
   pagination: {
     page: number;
@@ -98,10 +102,12 @@ function applicationActionHref(
   applicationId: number | string,
   evaluationStatus: EvaluationStatus,
   isClosed: boolean | undefined,
+  viewOnly: boolean,
 ) {
   const goToEvaluation =
-    evaluationStatus === "on_evaluation" ||
-    (evaluationStatus === "evaluated" && !isClosed);
+    !viewOnly &&
+    (evaluationStatus === "on_evaluation" ||
+      (evaluationStatus === "evaluated" && !isClosed));
 
   return goToEvaluation
     ? `/jury/applications/${applicationId}/evaluate`
@@ -115,12 +121,16 @@ function ApplicationActionContent({
   isClosed,
   iconSize,
   continueLabel = "Continue",
+  viewOnly,
 }: Readonly<{
   evaluationStatus: EvaluationStatus;
   isClosed: boolean | undefined;
   iconSize: number;
   continueLabel?: string;
+  viewOnly: boolean;
 }>) {
+  if (viewOnly) return <View aria-label="View application" size={iconSize} />;
+
   if (evaluationStatus === "on_evaluation") {
     return (
       <>
@@ -150,6 +160,7 @@ function toTableApplication(application: JuryApplicationApiItem): Application {
   return {
     id: Number(application.id ?? 0),
     number: application.applicationNumber ?? "Not assigned",
+    participantCategory: application.participantCategory ?? null,
     district: application.district || "Not selected",
     state: application.state || "Not selected",
     evaluationStatus: application.evaluationStatus ?? "available",
@@ -183,6 +194,7 @@ export function JuryApplicationsPage() {
   const [applications, setApplications] = useState<Application[]>([]);
   const [currentEvaluation, setCurrentEvaluation] =
     useState<JuryApplicationsResponse["currentEvaluation"]>(null);
+  const [juryScope, setJuryScope] = useState<JuryApplicationsResponse["juryScope"] | null>(null);
   const [errorMessage, setErrorMessage] = useState("");
   const [isLoading, setIsLoading] = useState(true);
   const [submission, setSubmission] =
@@ -198,6 +210,8 @@ export function JuryApplicationsPage() {
   const effectiveSearch = query.trim();
   const resultStart = totalApplications === 0 ? 0 : (page - 1) * pageSize + 1;
   const resultEnd = Math.min(page * pageSize, totalApplications);
+  const isRegionJury = juryScope === "Region";
+  const isViewOnlyJury = juryScope === "State" || isRegionJury;
 
   useEffect(() => {
     if (effectiveSearch.length > 0 && effectiveSearch.length < 3) return;
@@ -223,6 +237,7 @@ export function JuryApplicationsPage() {
 
         setApplications(result.applications.map(toTableApplication));
         setCurrentEvaluation(result.currentEvaluation);
+        setJuryScope(result.juryScope);
         setSubmission(result.submission);
         setTotalApplications(result.pagination.total);
         setTotalPages(result.pagination.totalPages);
@@ -232,6 +247,7 @@ export function JuryApplicationsPage() {
 
         setApplications([]);
         setCurrentEvaluation(null);
+        setJuryScope(null);
         setSubmission(null);
         setTotalApplications(0);
         setTotalPages(1);
@@ -263,8 +279,8 @@ export function JuryApplicationsPage() {
   };
 
   return (
-    <JuryShell eyebrow="Applications assigned for your review" title="Applications">
-      {currentEvaluation && submission?.isOpen && !submission.isClosed && (
+    <JuryShell eyebrow={isRegionJury ? "Region Conclave shortlisted applications" : "Applications assigned for your review"} title="Applications">
+      {!isViewOnlyJury && currentEvaluation && submission?.isOpen && !submission.isClosed && (
         <section className="flex min-w-0 flex-wrap items-center justify-between gap-3 rounded-lg border border-blue-200 bg-blue-50 p-4 text-sm font-semibold text-blue-900">
           <p>
             You have an evaluation in progress ({currentEvaluation.applicationNumber}). Submit it
@@ -278,7 +294,7 @@ export function JuryApplicationsPage() {
           </Link>
         </section>
       )}
-      {submission && (submission.message || submission.startDate || submission.deadline) && (
+      {!isViewOnlyJury && submission && (submission.message || submission.startDate || submission.deadline) && (
         <section
           className={`rounded-lg border p-4 text-sm font-semibold ${
             submission.isClosed
@@ -303,7 +319,7 @@ export function JuryApplicationsPage() {
             <ClipboardList className="text-blue-600" size={22} />
             <div className="min-w-0">
               <h2 className="text-lg font-black">Application Register</h2>
-              <p className="text-sm text-slate-500">Current application pipeline</p>
+              <p className="text-sm text-slate-500">{isRegionJury ? "Region Conclave shortlist" : "Current application pipeline"}</p>
             </div>
           </div>
           <div className="flex h-11 w-full items-center gap-3 rounded-lg border border-slate-200 bg-white px-3 text-sm text-slate-500 sm:w-80 lg:w-96">
@@ -322,7 +338,7 @@ export function JuryApplicationsPage() {
           </div>
         </div>
         <div className="hidden w-full min-w-0 overflow-x-auto overscroll-x-contain md:block">
-          <table className="w-full min-w-[68rem] border-collapse text-left text-sm">
+          <table className="w-full min-w-[74rem] border-collapse text-left text-sm">
             <thead className="bg-slate-50 text-xs font-bold text-slate-500">
               <tr>
                 {columns.map((column) => (
@@ -340,6 +356,7 @@ export function JuryApplicationsPage() {
                     </button>
                   </th>
                 ))}
+                <th className="px-4 py-3 uppercase text-slate-500">Participant Category</th>
                 <th className="px-4 py-3 uppercase text-slate-500">Score</th>
                 <th className="px-4 py-3 uppercase text-slate-500">Recommendation</th>
                 <th className="px-4 py-3 text-center uppercase text-slate-500">Action</th>
@@ -348,14 +365,14 @@ export function JuryApplicationsPage() {
             <tbody className="divide-y divide-slate-100">
               {isLoading && (
                 <tr>
-                  <td className="px-4 py-8 text-center text-sm font-semibold text-slate-500" colSpan={8}>
+                  <td className="px-4 py-8 text-center text-sm font-semibold text-slate-500" colSpan={9}>
                     Loading applications...
                   </td>
                 </tr>
               )}
               {!isLoading && errorMessage && (
                 <tr>
-                  <td className="px-4 py-8 text-center text-sm font-semibold text-rose-600" colSpan={8}>
+                  <td className="px-4 py-8 text-center text-sm font-semibold text-rose-600" colSpan={9}>
                     {errorMessage}
                   </td>
                 </tr>
@@ -370,10 +387,11 @@ export function JuryApplicationsPage() {
                   <td className="px-4 py-3 text-slate-600">{application.state}</td>
                   <td className="px-4 py-3 text-slate-600">{application.district}</td>
                   <td className="px-4 py-3">
-                    <span className={`rounded-full px-3 py-1 text-xs font-bold ${statusClasses(application.evaluationStatus)}`}>
-                      {evaluationStatusLabels[application.evaluationStatus]}
+                    <span className={`rounded-full px-3 py-1 text-xs font-bold ${isRegionJury ? "bg-emerald-50 text-emerald-700" : statusClasses(application.evaluationStatus)}`}>
+                      {isRegionJury ? "Shortlisted" : evaluationStatusLabels[application.evaluationStatus]}
                     </span>
                   </td>
+                  <td className="px-4 py-3"><ParticipantCategoryBadge value={application.participantCategory} /></td>
                   <td className="px-4 py-3 font-black text-[#0b1f3a]">
                     {application.totalScore === null ? <span className="font-normal text-slate-400">-</span> : `${application.totalScore.toFixed(2)} / 100`}
                   </td>
@@ -392,11 +410,12 @@ export function JuryApplicationsPage() {
                         Locked
                       </span>
                     ) : (
-                      <Link className="inline-flex items-center justify-center gap-1 text-sm font-bold text-blue-600" href={applicationActionHref(application.id, application.evaluationStatus, !submission?.isOpen || submission?.isClosed)}>
+                      <Link className="inline-flex items-center justify-center gap-1 text-sm font-bold text-blue-600" href={applicationActionHref(application.id, application.evaluationStatus, !submission?.isOpen || submission?.isClosed, isViewOnlyJury)}>
                         <ApplicationActionContent
                           evaluationStatus={application.evaluationStatus}
                           iconSize={18}
                           isClosed={!submission?.isOpen || submission?.isClosed}
+                          viewOnly={isViewOnlyJury}
                         />
                       </Link>
                     )}
@@ -405,7 +424,7 @@ export function JuryApplicationsPage() {
               ))}
               {!isLoading && !errorMessage && applications.length === 0 && (
                 <tr>
-                  <td className="px-4 py-8 text-center text-sm font-semibold text-slate-500" colSpan={8}>
+                  <td className="px-4 py-8 text-center text-sm font-semibold text-slate-500" colSpan={9}>
                     No applications match your search.
                   </td>
                 </tr>
@@ -427,11 +446,12 @@ export function JuryApplicationsPage() {
                   <p className="break-words text-sm font-black text-[#0b1f3a]">{application.number}</p>
                   <p className="mt-1 break-words text-sm font-semibold text-slate-700">{application.title}</p>
                 </div>
-                <span className={`shrink-0 rounded-full px-2.5 py-1 text-xs font-bold ${statusClasses(application.evaluationStatus)}`}>
-                  {evaluationStatusLabels[application.evaluationStatus]}
+                <span className={`shrink-0 rounded-full px-2.5 py-1 text-xs font-bold ${isRegionJury ? "bg-emerald-50 text-emerald-700" : statusClasses(application.evaluationStatus)}`}>
+                  {isRegionJury ? "Shortlisted" : evaluationStatusLabels[application.evaluationStatus]}
                 </span>
               </div>
               <dl className="grid grid-cols-1 gap-2 text-sm min-[420px]:grid-cols-2">
+                <div className="min-w-0"><dt className="text-xs font-bold text-slate-500">Participant Category</dt><dd className="mt-1"><ParticipantCategoryBadge value={application.participantCategory} /></dd></div>
                 <div className="min-w-0"><dt className="text-xs font-bold text-slate-500">State</dt><dd className="break-words text-slate-700">{application.state}</dd></div>
                 <div className="min-w-0"><dt className="text-xs font-bold text-slate-500">District</dt><dd className="break-words text-slate-700">{application.district}</dd></div>
                 {application.totalScore !== null && (
@@ -444,12 +464,13 @@ export function JuryApplicationsPage() {
               {application.evaluationStatus === "locked" ? (
                 <p className="text-sm font-semibold text-slate-500">{lockedMessage}</p>
               ) : (
-                <Link className="inline-flex min-h-10 items-center gap-1 self-start text-sm font-bold text-blue-600" href={applicationActionHref(application.id, application.evaluationStatus, !submission?.isOpen || submission?.isClosed)}>
+                <Link className="inline-flex min-h-10 items-center gap-1 self-start text-sm font-bold text-blue-600" href={applicationActionHref(application.id, application.evaluationStatus, !submission?.isOpen || submission?.isClosed, isViewOnlyJury)}>
                   <ApplicationActionContent
                     continueLabel="Continue evaluation"
                     evaluationStatus={application.evaluationStatus}
                     iconSize={20}
                     isClosed={!submission?.isOpen || submission?.isClosed}
+                    viewOnly={isViewOnlyJury}
                   />
                 </Link>
               )}

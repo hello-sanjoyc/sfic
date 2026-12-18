@@ -15,6 +15,7 @@ import {
 import Link from "next/link";
 import { useEffect, useState } from "react";
 import { JURY_SESSION_KEY, JuryShell } from "@/components/jury/common/jury-shell";
+import { ParticipantCategoryBadge } from "@/components/jury/common/participant-category-badge";
 import { apiClient } from "@/lib/api-client";
 import { appConfig } from "@/lib/app-config";
 import { endpoints } from "@/lib/endpoints";
@@ -74,6 +75,7 @@ type ApplicationDetails = {
 
 type ApplicationDetailsResponse = {
   application: ApplicationDetails;
+  juryScope: "District" | "State" | "Region";
   submission?: { hasEvaluation: boolean; isClosed: boolean };
 };
 
@@ -232,6 +234,7 @@ export function JuryApplicationDetailsPage({
   const [isLoading, setIsLoading] = useState(true);
   const [hasEvaluation, setHasEvaluation] = useState(false);
   const [isSubmissionClosed, setIsSubmissionClosed] = useState(false);
+  const [juryScope, setJuryScope] = useState<ApplicationDetailsResponse["juryScope"] | null>(null);
 
   useEffect(() => {
     let isMounted = true;
@@ -248,10 +251,12 @@ export function JuryApplicationDetailsPage({
         setApplication(result.application);
         setIsSubmissionClosed(Boolean(result.submission?.isClosed));
         setHasEvaluation(Boolean(result.submission?.hasEvaluation));
+        setJuryScope(result.juryScope);
       })
       .catch((error) => {
         if (!isMounted) return;
         setApplication(null);
+        setJuryScope(null);
         setErrorMessage(
           error instanceof Error
             ? error.message
@@ -270,6 +275,7 @@ export function JuryApplicationDetailsPage({
   const title =
     application?.applicationNumber ??
     (isLoading ? "Application Details" : "Application Not Found");
+  const canEvaluate = juryScope === "District";
 
   // After the final submission date the evaluation is read-only, so the button only lets the jury view it.
   const viewEvaluationLink = (
@@ -414,7 +420,7 @@ export function JuryApplicationDetailsPage({
               Download Application
             </button>
           )}
-          {isSubmissionClosed ? (hasEvaluation ? viewEvaluationLink : null) : application ? (
+          {isSubmissionClosed ? (hasEvaluation ? viewEvaluationLink : null) : !canEvaluate ? null : application ? (
             <Link
               className="inline-flex h-11 w-full items-center justify-center gap-2 rounded-lg bg-emerald-600 px-4 text-sm font-bold text-white hover:bg-emerald-700 sm:w-auto"
               href={`/jury/applications/${applicationId}/evaluate`}
@@ -487,10 +493,10 @@ export function JuryApplicationDetailsPage({
 
           <Section icon={ClipboardList} title="Participation Details">
             <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-4">
-              <Field
-                label="Participant Category"
-                value={localizedName(application.participantCategory?.name)}
-              />
+              <div className="min-w-0">
+                <p className="text-xs font-bold uppercase text-[#0b1f3a]">Participant Category</p>
+                <div className="mt-1"><ParticipantCategoryBadge value={localizedName(application.participantCategory?.name)} /></div>
+              </div>
               <Field
                 label="Institute Type"
                 value={localizedName(application.instituteType?.name)}
@@ -660,7 +666,8 @@ export function JuryApplicationDetailsPage({
             </div>
           </Section>
 
-          {(!isSubmissionClosed || hasEvaluation) && (
+          {((canEvaluate && !isSubmissionClosed) ||
+            (hasEvaluation && isSubmissionClosed)) && (
             <section className="flex w-full min-w-0 flex-wrap items-center justify-end gap-2 rounded-lg border border-slate-200 bg-white p-4 shadow-sm sm:p-5">
               {isSubmissionClosed ? viewEvaluationLink : (
                 <Link

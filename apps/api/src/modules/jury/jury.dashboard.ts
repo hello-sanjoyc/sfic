@@ -1,5 +1,6 @@
 import type { FastifyReply, FastifyRequest } from "fastify";
 import { sendError, sendSuccess } from "../common/api-response.js";
+import { regionConclaveCandidatesSql, regionStates } from "../conclave/conclave-region-result.service.js";
 import type { AuthenticatedJuryRequest } from "./jury-auth.js";
 
 export type Pool = {
@@ -14,18 +15,17 @@ type JuryScopeRow = {
     district_name: string | null;
     id: string;
     is_active: boolean;
-    scope: "State" | "District";
-    state_id: string;
+    scope: "State" | "District" | "Region";
+    state_id: string | null;
     state_name: string;
 };
 
 type CountRow = { count: string; key: string; label: string };
 
-// A jury member reviews submitted applications in the challenge categories
-// they were assigned, from their own state. A district-level jury member only
-// reviews applications from their own home district; a state-level jury
-// member sees the whole state.
-// Bind the parameters returned by `loadJuryScope` as $1, $2 and $3.
+// District and State juries review submitted applications in their assigned
+// categories. Region juries view the eligible Region Conclave roster in their
+// assigned categories. District/State bind location and categories as $1-$3;
+// Region binds the state names and categories as $1-$2.
 export const JURY_SCOPE_SQL = `
     pa.status = 'submitted'
     AND pa.state_id = $1
@@ -33,12 +33,54 @@ export const JURY_SCOPE_SQL = `
     AND pa.challenge_category_id = ANY($3::bigint[])
 `;
 
+const REGION_JURY_SCOPE_SQL = `
+    pa.challenge_category_id = ANY($2::bigint[])
+    AND EXISTS (
+        SELECT 1 FROM (${regionConclaveCandidatesSql("$1")}) region_candidate
+        WHERE region_candidate.application_id = pa.id
+    )
+`;
+
+export function juryApplicationScopeSql(scope: JuryScopeRow["scope"]) {
+    if (scope === "Region") return REGION_JURY_SCOPE_SQL;
+    if (scope !== "State") return JURY_SCOPE_SQL;
+    return `${JURY_SCOPE_SQL}
+        AND EXISTS (
+            SELECT 1 FROM public.conclave_shortlisted_candidates shortlisted
+            WHERE shortlisted.application_id = pa.id
+              AND shortlisted.state_id = $1
+              AND shortlisted.scope_type = 'state'
+        )`;
+}
+
+// An evaluation already in progress must remain reachable if the State
+// Conclave shortlist changes; the jury cannot begin another until it is closed.
+export function juryApplicationDetailScopeSql(scope: JuryScopeRow["scope"]) {
+    if (scope === "Region") return REGION_JURY_SCOPE_SQL;
+    if (scope !== "State") return JURY_SCOPE_SQL;
+    return `${JURY_SCOPE_SQL}
+        AND (
+            EXISTS (
+                SELECT 1 FROM public.conclave_shortlisted_candidates shortlisted
+                WHERE shortlisted.application_id = pa.id
+                  AND shortlisted.state_id = $1
+                  AND shortlisted.scope_type = 'state'
+            ) OR EXISTS (
+                SELECT 1 FROM public.jury_evaluations current_evaluation
+                WHERE current_evaluation.application_id = pa.id
+                  AND current_evaluation.jury_profile_id = $5
+                  AND current_evaluation.level = 'State'
+                  AND current_evaluation.status = 'in_progress'
+            )
+        )`;
+}
+
 export async function loadJuryScope(pg: Pool, juryId: number) {
     const juryResult = await pg.query<JuryScopeRow>(
         `SELECT jp.id::text, jp.scope, jp.is_active, jp.state_id::text, jp.district_id::text,
-                s.name_en AS state_name, d.name_en AS district_name
+                COALESCE(s.name_en, 'Eastern Region') AS state_name, d.name_en AS district_name
          FROM public.jury_profiles jp
-         JOIN public.states s ON s.id = jp.state_id
+         LEFT JOIN public.states s ON s.id = jp.state_id
          LEFT JOIN public.districts d ON d.id = jp.district_id
          WHERE jp.id = $1`,
         [juryId],
@@ -59,7 +101,7 @@ export async function loadJuryScope(pg: Pool, juryId: number) {
         categories: categoryResult.rows.map((row) => row.name),
         jury,
         values: [
-            Number(jury.state_id),
+            jury.state_id ? Number(jury.state_id) : null,
             jury.district_id ? Number(jury.district_id) : null,
             categoryResult.rows.map((row) => Number(row.id)),
         ] as unknown[],
@@ -87,8 +129,17 @@ async function getJuryDashboard(request: FastifyRequest, reply: FastifyReply) {
     }
 
     const { categories, jury, values: scopeValues } = loaded;
-
-    const [summary, breakdown, organisationTypes, challengeCategories, districts] =
+    const dashboardScopeSql = jury.scope === "Region"
+        ? `pa.challenge_category_id = ANY($1::bigint[])
+           AND EXISTS (
+               SELECT 1 FROM (${regionConclaveCandidatesSql("$2")}) region_candidate
+               WHERE region_candidate.application_id = pa.id
+           )`
+        : juryApplicationScopeSql(jury.scope);
+    const dashboardValues = jury.scope === "Region"
+        ? [scopeValues[2], regionStates]
+        : scopeValues;
+    const [summary, breakdown, organisationTypes] =
         await Promise.all([
             pg.query<{ this_week: string; total: string }>(
                 `SELECT COUNT(*)::text AS total,
@@ -96,8 +147,8 @@ async function getJuryDashboard(request: FastifyRequest, reply: FastifyReply) {
                             WHERE pa.submitted_at >= date_trunc('week', NOW())
                         )::text AS this_week
                  FROM public.participant_applications pa
-                 WHERE ${JURY_SCOPE_SQL}`,
-                scopeValues,
+                 WHERE ${dashboardScopeSql}`,
+                dashboardValues,
             ),
             pg.query<{
                 junior: string;
@@ -113,8 +164,8 @@ async function getJuryDashboard(request: FastifyRequest, reply: FastifyReply) {
                  FROM public.participant_applications pa
                  LEFT JOIN public.participant_categories pc
                     ON pc.id = pa.participant_category_id
-                 WHERE ${JURY_SCOPE_SQL}`,
-                scopeValues,
+                 WHERE ${dashboardScopeSql}`,
+                dashboardValues,
             ),
             pg.query<CountRow>(
                 `WITH target_organisation_types(key, participant_category_code, institute_type_name, label, sort_order) AS (
@@ -138,60 +189,11 @@ async function getJuryDashboard(request: FastifyRequest, reply: FastifyReply) {
                  LEFT JOIN public.participant_applications pa
                     ON pa.participant_category_id = pc.id
                     AND pa.institute_type_id = it.id
-                    AND ${JURY_SCOPE_SQL}
+                    AND ${dashboardScopeSql}
                  GROUP BY t.key, t.label, t.sort_order
                  ORDER BY t.sort_order`,
-                scopeValues,
+                dashboardValues,
             ),
-            // Per category: everything in the jury member's scope, and how much
-            // of it this jury member has viewed, started, finished and
-            // recommended. Evaluations by other jury members are not counted.
-            pg.query<
-                CountRow & {
-                    evaluated: string;
-                    on_evaluation: string;
-                    recommended: string;
-                    rejected: string;
-                    reviewed: string;
-                    viewed: string;
-                }
-            >(
-                `SELECT cc.id::text AS key, cc.name_en AS label,
-                        COUNT(pa.id)::text AS count,
-                        COUNT(pa.id) FILTER (WHERE v.application_id IS NOT NULL)::text AS viewed,
-                        COUNT(pa.id) FILTER (WHERE ev.status = 'in_progress')::text AS on_evaluation,
-                        COUNT(pa.id) FILTER (WHERE ev.status IN ('submitted', 'auto_submitted'))::text AS evaluated,
-                        COUNT(pa.id) FILTER (WHERE ev.status IN ('submitted', 'auto_submitted') AND ev.recommendation = 'Recommend')::text AS recommended,
-                        COUNT(pa.id) FILTER (WHERE ev.status IN ('submitted', 'auto_submitted') AND ev.recommendation = 'Review')::text AS reviewed,
-                        COUNT(pa.id) FILTER (WHERE ev.status IN ('submitted', 'auto_submitted') AND ev.recommendation = 'Reject')::text AS rejected
-                 FROM public.challenge_categories cc
-                 LEFT JOIN public.participant_applications pa
-                    ON pa.challenge_category_id = cc.id
-                    AND ${JURY_SCOPE_SQL}
-                 LEFT JOIN public.jury_evaluations ev
-                    ON ev.application_id = pa.id AND ev.jury_profile_id = $4
-                 LEFT JOIN public.jury_application_views v
-                    ON v.application_id = pa.id AND v.jury_profile_id = $4
-                 WHERE cc.id = ANY($3::bigint[])
-                 GROUP BY cc.id, cc.name_en, cc.sort_order
-                 ORDER BY cc.sort_order, cc.name_en`,
-                [...scopeValues, juryId],
-            ),
-            // A district-scoped jury only sees their own district, so a
-            // per-district breakdown is only useful for state-scoped juries.
-            jury.scope === "State"
-                ? pg.query<CountRow>(
-                      `SELECT d.id::text AS key, d.name_en AS label, COUNT(pa.id)::text AS count
-                       FROM public.districts d
-                       LEFT JOIN public.participant_applications pa
-                          ON pa.district_id = d.id
-                          AND ${JURY_SCOPE_SQL}
-                       WHERE d.state_id = $1
-                       GROUP BY d.id, d.name_en
-                       ORDER BY COUNT(pa.id) DESC, d.name_en`,
-                      scopeValues,
-                  )
-                : Promise.resolve({ rows: [] as CountRow[] }),
         ]);
 
     const total = Number(summary.rows[0]?.total ?? 0);
@@ -203,9 +205,11 @@ async function getJuryDashboard(request: FastifyRequest, reply: FastifyReply) {
             cards: [
                 {
                     count: total,
-                    detail: `+${thisWeek} this week`,
+                    detail: jury.scope === "Region"
+                        ? "Selected for the Region Conclave"
+                        : `+${thisWeek} this week`,
                     key: "totalApplications",
-                    label: "Total Applications",
+                    label: jury.scope === "Region" ? "Region Conclave Participants" : "Total Applications",
                 },
                 {
                     count: Number(modes?.junior ?? 0),
@@ -232,22 +236,6 @@ async function getJuryDashboard(request: FastifyRequest, reply: FastifyReply) {
                     label: "Team",
                 },
             ],
-            challengeCategories: challengeCategories.rows.map((row) => ({
-                count: Number(row.count),
-                evaluated: Number(row.evaluated),
-                key: row.key,
-                label: row.label,
-                onEvaluation: Number(row.on_evaluation),
-                recommended: Number(row.recommended),
-                rejected: Number(row.rejected),
-                reviewed: Number(row.reviewed),
-                viewed: Number(row.viewed),
-            })),
-            districts: districts.rows.map((row) => ({
-                count: Number(row.count),
-                key: row.key,
-                label: row.label,
-            })),
             organisationTypes: organisationTypes.rows.map((row) => ({
                 count: Number(row.count),
                 key: row.key,

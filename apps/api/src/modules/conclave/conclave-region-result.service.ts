@@ -1,7 +1,7 @@
 import type { DatabaseClient, DatabasePool } from "../admin/admin.service.js";
 import { ConclaveResultError, type DistrictConclaveMark } from "./conclave-result.service.js";
 
-const regionStates = ["west bengal", "bihar", "jharkhand"];
+export const regionStates = ["west bengal", "bihar", "jharkhand"];
 
 export async function getRegionFullMarks(pg: DatabaseClient) {
     const setting = await pg.query<{ setting_value: string }>(
@@ -16,7 +16,8 @@ export async function getRegionFullMarks(pg: DatabaseClient) {
     return fullMarks;
 }
 
-const selectedCandidates = `
+export function regionConclaveCandidatesSql(statesParameter: string) {
+    return `
     SELECT DISTINCT ON (shortlisted.application_id)
            shortlisted.application_id, shortlisted.application_number,
            shortlisted.regional_conclave_score, shortlisted.regional_conclave_rank
@@ -38,7 +39,7 @@ const selectedCandidates = `
     WHERE shortlisted.region_shortlisted_at IS NOT NULL
       AND (UPPER(TRIM(category.code)) = 'OPEN'
         OR (UPPER(TRIM(category.code)) = 'JUNIOR' AND LOWER(TRIM(junior_flag.setting_value)) = 'true'))
-      AND LOWER(TRIM(state.name_en)) = ANY($1::text[])
+      AND LOWER(TRIM(state.name_en)) = ANY(${statesParameter}::text[])
       AND ((LOWER(TRIM(state_flag.setting_value)) = 'true' AND shortlisted.scope_type = 'state')
         OR (COALESCE(LOWER(TRIM(state_flag.setting_value)), 'false') <> 'true'
             AND LOWER(TRIM(district_flag.setting_value)) = 'true' AND shortlisted.scope_type = 'district'))
@@ -46,6 +47,9 @@ const selectedCandidates = `
              CASE shortlisted.scope_type WHEN 'state' THEN 0 ELSE 1 END,
              shortlisted.id
 `;
+}
+
+const selectedCandidates = regionConclaveCandidatesSql("$1");
 
 export async function getRegionConclaveResult(pg: DatabaseClient) {
     const [fullMarks, result] = await Promise.all([getRegionFullMarks(pg), pg.query<{

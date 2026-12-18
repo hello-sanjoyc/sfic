@@ -1,7 +1,7 @@
 import type { FastifyReply, FastifyRequest } from "fastify";
 import { sendError, sendSuccess } from "../common/api-response.js";
 import type { AuthenticatedJuryRequest } from "./jury-auth.js";
-import { JURY_SCOPE_SQL, loadJuryScope, type Pool } from "./jury.dashboard.js";
+import { juryApplicationDetailScopeSql, loadJuryScope, type Pool } from "./jury.dashboard.js";
 import { auditService } from "../audit/audit.service.js";
 import { autoSubmitExpiredConclaveEvaluations, getDistrictJuryDeadline } from "../conclave/conclave.service.js";
 import { isDistrictEvaluationEnabled, juryStateCode } from "../common/jury-stage.js";
@@ -27,7 +27,8 @@ const MAX_COMMENT_LENGTH = 2000;
 export type LoadedJuryScope = NonNullable<
     Awaited<ReturnType<typeof loadJuryScope>>
 >;
-type Level = "District" | "State";
+type Level = "District" | "State" | "Region";
+type TimedLevel = Exclude<Level, "Region">;
 
 const STATE_CODES: Record<string, string> = { bihar: "BI", jharkhand: "JH", "west bengal": "WB" };
 
@@ -42,14 +43,14 @@ type EvaluationRow = {
     total_score: number;
 };
 
-function submitDateKey(level: Level, stateName: string) {
+function submitDateKey(level: TimedLevel, stateName: string) {
     const code = juryStateCode(stateName);
     if (!code) return null;
 
     return `JURY_${level === "District" ? "DISTRICT" : "STATE"}_EVALUATION_SUBMIT_DATE_${code}`;
 }
 
-function startDateKey(level: Level, stateName: string) {
+function startDateKey(level: TimedLevel, stateName: string) {
     const code = juryStateCode(stateName);
     if (!code) return null;
 
@@ -66,9 +67,9 @@ function parseDeadline(value: string | undefined) {
 
 type LevelDates = { start: Date | null; submit: Date | null };
 
-async function loadDeadlines(pg: Pool, stateName: string, districtId: number | null): Promise<{ dates: Record<Level, LevelDates>; districtEnabled: boolean }> {
+async function loadDeadlines(pg: Pool, stateName: string, districtId: number | null): Promise<{ dates: Record<TimedLevel, LevelDates>; districtEnabled: boolean }> {
     const code = juryStateCode(stateName);
-    const levels: Level[] = ["District", "State"];
+    const levels: TimedLevel[] = ["District", "State"];
     const keys = levels.flatMap((level) => [
         startDateKey(level, stateName),
         submitDateKey(level, stateName),
@@ -115,13 +116,13 @@ export async function autoSubmitExpiredEvaluations(pg: Pool) {
            AND setting_key LIKE 'JURY\\_%\\_EVALUATION\\_SUBMIT\\_DATE\\_%'`,
     );
     const now = Date.now();
-    const expired: Record<Level, string[]> = { District: [], State: [] };
+    const expired: Record<TimedLevel, string[]> = { District: [], State: [] };
 
     for (const row of result.rows) {
         const deadline = parseDeadline(row.setting_value);
         if (!deadline || deadline.getTime() > now) continue;
 
-        const level: Level = row.setting_key.startsWith("JURY_DISTRICT_")
+        const level: TimedLevel = row.setting_key.startsWith("JURY_DISTRICT_")
             ? "District"
             : "State";
         const code = row.setting_key.split("_").pop();
@@ -175,6 +176,16 @@ export async function getJuryAccess(
     loaded: LoadedJuryScope,
 ): Promise<JuryAccess> {
     const level = loaded.jury.scope;
+    if (level === "Region") {
+        return {
+            deadline: null,
+            isOpen: false,
+            isSubmissionClosed: false,
+            level,
+            message: "Region jury evaluations are not configured.",
+            startDate: null,
+        };
+    }
     const { dates, districtEnabled } = await loadDeadlines(pg, loaded.jury.state_name,
         loaded.jury.district_id ? Number(loaded.jury.district_id) : null);
     const levelDates = dates[level];
@@ -379,8 +390,8 @@ async function prepare(
 
     const inScope = await pg.query(
         `SELECT 1 FROM public.participant_applications pa
-         WHERE ${JURY_SCOPE_SQL} AND pa.id = $4`,
-        [...loaded.values, applicationId],
+         WHERE ${juryApplicationDetailScopeSql(loaded.jury.scope)} AND pa.id = $4`,
+        [...loaded.values, applicationId, ...(loaded.jury.scope === "State" ? [juryId] : [])],
     );
 
     if (inScope.rows.length === 0) {

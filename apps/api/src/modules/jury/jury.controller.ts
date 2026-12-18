@@ -13,7 +13,7 @@ import { auditService } from "../audit/audit.service.js";
 
 type Pool = { query: <T = Record<string, unknown>>(text: string, values?: unknown[]) => Promise<{ rows: T[] }> };
 type WithDatabase = FastifyInstance & { pg: Pool };
-type JuryRow = { id: string; full_name: string; email: string; mobile: string; scope: "State" | "District"; state_id: string; district_id: string | null; state_name: string; district_name: string | null; invitation_accepted: boolean; is_active: boolean; profile_completed_at: Date | null };
+type JuryRow = { id: string; full_name: string; email: string; mobile: string; scope: "State" | "District" | "Region"; state_id: string | null; district_id: string | null; state_name: string; district_name: string | null; invitation_accepted: boolean; is_active: boolean; profile_completed_at: Date | null };
 type JuryActivity = { evaluated: number; onEvaluation: number; recommended: number; rejected: number; reviewed: number; total: number; viewed: number };
 type CategoryActivity = { categoryId: number; evaluatedCount: number; name: string; onEvaluationCount: number; recommendedCount: number; rejectedCount: number; reviewedCount: number; totalCount: number; viewedCount: number };
 const noActivity: JuryActivity = { evaluated: 0, onEvaluation: 0, recommended: 0, rejected: 0, reviewed: 0, total: 0, viewed: 0 };
@@ -27,14 +27,15 @@ function db(request: FastifyRequest, reply: FastifyReply) {
 function number(value: unknown) { const parsed = Number(value); return Number.isSafeInteger(parsed) && parsed > 0 ? parsed : null; }
 function language(value: unknown) { return value === "bn" || value === "hi" ? value : "en"; }
 function appUrl() { return (process.env.APP_URL ?? "http://localhost:3000").replace(/\/$/, ""); }
-function scopeAllowed(access: AuthenticatedAdminRequest["adminAccess"], stateId: number, districtId: number | null) {
+function scopeAllowed(access: AuthenticatedAdminRequest["adminAccess"], scope: JuryRow["scope"], stateId: number | null, districtId: number | null) {
     const role = access.role.trim().toUpperCase().replace(/[\s-]+/g, "_");
-    if (role === "SUPERADMIN" || role === "ADMIN_REGION") return true;
-    if (role === "ADMIN_STATE") return access.stateId === stateId;
-    return role === "ADMIN_DISTRICT" && access.stateId === stateId && access.districtId === districtId;
+    if (role === "SUPERADMIN" || role === "ADMIN_REGION" || role === "REGION_ADMIN") return true;
+    if (scope === "Region" || stateId === null) return false;
+    if (role === "ADMIN_STATE" || role === "STATE_ADMIN") return access.stateId === stateId;
+    return (role === "ADMIN_DISTRICT" || role === "DISTRICT_ADMIN") && scope === "District" && access.stateId === stateId && access.districtId === districtId;
 }
 async function juryById(pool: Pool, id: number) {
-    const result = await pool.query<JuryRow>(`SELECT jp.id::text, jp.full_name, jp.email, jp.mobile, jp.scope, jp.state_id::text, jp.district_id::text, jp.invitation_accepted, jp.is_active, jp.profile_completed_at, s.name_en AS state_name, d.name_en AS district_name FROM jury_profiles jp JOIN states s ON s.id=jp.state_id LEFT JOIN districts d ON d.id=jp.district_id WHERE jp.id=$1`, [id]);
+    const result = await pool.query<JuryRow>(`SELECT jp.id::text, jp.full_name, jp.email, jp.mobile, jp.scope, jp.state_id::text, jp.district_id::text, jp.invitation_accepted, jp.is_active, jp.profile_completed_at, COALESCE(s.name_en, 'Eastern Region') AS state_name, d.name_en AS district_name FROM jury_profiles jp LEFT JOIN states s ON s.id=jp.state_id LEFT JOIN districts d ON d.id=jp.district_id WHERE jp.id=$1`, [id]);
     return result.rows[0] ?? null;
 }
 function juryStatus(row: { invitation_accepted: boolean; is_active: boolean }) { return !row.invitation_accepted ? "Invitation pending" : row.is_active ? "Active" : "Inactive"; }
@@ -44,6 +45,9 @@ function juryStatus(row: { invitation_accepted: boolean; is_active: boolean }) {
 // exactly the fields the caller actually submitted (plus categories and
 // isActive, which are handled outside the column-set loop below).
 const juryProfileFieldMap: Record<string, string> = {
+    scope: "scope",
+    stateId: "state_id",
+    districtId: "district_id",
     fullName: "full_name",
     email: "email",
     mobile: "mobile",
@@ -108,12 +112,19 @@ async function notifyInvitationAccepted(pool: Pool, request: FastifyRequest, jur
 async function createProfile(request: FastifyRequest<{ Body: { categoryIds?: unknown[]; districtId?: unknown; email?: unknown; fullName?: unknown; language?: unknown; mobile?: unknown; scope?: unknown; stateId?: unknown } }>, reply: FastifyReply) {
     const pool = db(request, reply); if (!pool) return reply;
     const admin = (request as AuthenticatedAdminRequest).adminAccess;
-    const body = request.body ?? {}; const fullName = String(body.fullName ?? "").trim(); const email = String(body.email ?? "").trim().toLowerCase(); const mobile = String(body.mobile ?? "").replace(/\D/g, ""); const stateId = number(body.stateId); const districtId = body.districtId === null || body.districtId === undefined || body.districtId === "" ? null : number(body.districtId); const scope = body.scope === "District" ? "District" : body.scope === "State" ? "State" : ""; const categoryIds = Array.isArray(body.categoryIds) ? [...new Set(body.categoryIds.map(number).filter((id): id is number => Boolean(id)))] : [];
-    const maxCategories = await maxChallengeCategories(pool);
-    if (!fullName || !emailPattern.test(email) || mobile.length !== 10 || !stateId || !scope || categoryIds.length < 1 || categoryIds.length > maxCategories || (scope === "District" && !districtId) || (scope === "State" && districtId)) return sendError(request, reply, { message: `Provide a valid name, email, mobile, scope, location and one to ${maxCategories} categories.`, statusCode: 400 });
-    if (!scopeAllowed(admin, stateId, districtId)) return sendError(request, reply, { message: "You cannot create a jury outside your assigned jurisdiction.", statusCode: 403 });
-    const location = await pool.query<{ valid: boolean }>(`SELECT EXISTS(SELECT 1 FROM states s LEFT JOIN districts d ON d.id=$2 WHERE s.id=$1 AND ($2::bigint IS NULL OR d.state_id=s.id)) AS valid`, [stateId, districtId]);
-    if (!location.rows[0]?.valid) return sendError(request, reply, { message: "The selected district does not belong to the selected state.", statusCode: 400 });
+    const body = request.body ?? {}; const fullName = String(body.fullName ?? "").trim(); const email = String(body.email ?? "").trim().toLowerCase(); const mobile = String(body.mobile ?? "").replace(/\D/g, ""); const stateId = number(body.stateId); const districtId = body.districtId === null || body.districtId === undefined || body.districtId === "" ? null : number(body.districtId); const scope = body.scope === "District" ? "District" : body.scope === "State" ? "State" : body.scope === "Region" ? "Region" : ""; const categoryIds = Array.isArray(body.categoryIds) ? [...new Set(body.categoryIds.map(number).filter((id): id is number => Boolean(id)))] : [];
+    const districtCategoryLimit = scope === "District" ? await maxChallengeCategories(pool) : null;
+    if (!fullName || !emailPattern.test(email) || mobile.length !== 10 || !scope || categoryIds.length < 1 ||
+        (districtCategoryLimit !== null && categoryIds.length > districtCategoryLimit) ||
+        (scope === "Region" ? stateId !== null || districtId !== null : !stateId || (scope === "District" ? !districtId : districtId !== null)))
+        return sendError(request, reply, { message: districtCategoryLimit === null
+          ? "Provide a valid name, email, mobile, scope, location and at least one category."
+          : `Provide a valid name, email, mobile, scope, location and one to ${districtCategoryLimit} categories.`, statusCode: 400 });
+    if (!scopeAllowed(admin, scope, stateId, districtId)) return sendError(request, reply, { message: "You cannot create a jury outside your assigned jurisdiction.", statusCode: 403 });
+    if (scope !== "Region") {
+      const location = await pool.query<{ valid: boolean }>(`SELECT EXISTS(SELECT 1 FROM states s LEFT JOIN districts d ON d.id=$2 WHERE s.id=$1 AND ($2::bigint IS NULL OR d.state_id=s.id)) AS valid`, [stateId, districtId]);
+      if (!location.rows[0]?.valid) return sendError(request, reply, { message: "The selected district does not belong to the selected state.", statusCode: 400 });
+    }
     try {
       const result = await pool.query<{ id: string }>(`INSERT INTO jury_profiles (full_name,email,mobile,scope,state_id,district_id,invited_by_user_id) VALUES ($1,$2,$3,$4,$5,$6,$7) RETURNING id::text`, [fullName, email, mobile, scope, stateId, districtId, admin.userId]);
       const juryId = Number(result.rows[0].id); for (const categoryId of categoryIds) await pool.query(`INSERT INTO jury_profile_categories (jury_profile_id,challenge_category_id) VALUES ($1,$2)`, [juryId, categoryId]);
@@ -121,7 +132,23 @@ async function createProfile(request: FastifyRequest<{ Body: { categoryIds?: unk
       const delivery = await sendInvitation({ email, name: fullName, token, language: language(body.language) });
       await auditService.recordRichAuditEntry(request, pool, { actorType: "admin", actorId: admin.userId, category: "jury_profile", action: "jury_profile.created", statusCode: 200, details: { email, fullName, scope } });
       return sendSuccess(request, reply, { data: { jury: await juryById(pool, juryId), emailDelivery: delivery }, message: "Jury invitation created." });
-    } catch (error: unknown) { return sendError(request, reply, { message: String((error as { code?: string }).code) === "23505" ? "A jury profile already exists for this email address." : "Unable to create jury profile.", statusCode: 400 }); }
+    } catch (error: unknown) {
+      const databaseError = error as { code?: string; column?: string; constraint?: string };
+      const regionSchemaMissing = scope === "Region" && (
+        (databaseError.code === "23502" && databaseError.column === "state_id") ||
+        (databaseError.code === "23514" && ["jury_profiles_scope_check", "jury_profiles_district_scope"].includes(databaseError.constraint ?? ""))
+      );
+      if (regionSchemaMissing) {
+        return sendError(request, reply, {
+          message: "Regional jury profiles require database migration 0051_add_region_jury_level.sql.",
+          statusCode: 503,
+        });
+      }
+      return sendError(request, reply, {
+        message: databaseError.code === "23505" ? "A jury profile already exists for this email address." : "Unable to create jury profile.",
+        statusCode: 400,
+      });
+    }
 }
 
 async function listProfiles(request: FastifyRequest<{ Querystring: { districtId?: string; page?: string; pageSize?: string; scope?: string; search?: string; sortBy?: string; sortDirection?: string; stateId?: string } }>, reply: FastifyReply) {
@@ -132,7 +159,7 @@ async function listProfiles(request: FastifyRequest<{ Querystring: { districtId?
     const sortBy = sortColumns[request.query.sortBy ?? ""] ?? sortColumns.createdAt; const direction = request.query.sortDirection === "asc" ? "ASC" : "DESC";
     const values: unknown[] = []; const conditions: string[] = [];
     const role = access.role.trim().toUpperCase().replace(/[\s-]+/g, "_");
-    const regionStatesCondition = `jp.state_id IN (SELECT id FROM states WHERE LOWER(TRIM(name_en)) IN ('west bengal','bihar','jharkhand'))`;
+    const regionStatesCondition = `(jp.scope = 'Region' OR jp.state_id IN (SELECT id FROM states WHERE LOWER(TRIM(name_en)) IN ('west bengal','bihar','jharkhand')))`;
     if (role === "ADMIN_DISTRICT" || role === "DISTRICT_ADMIN") { values.push(access.stateId, access.districtId); conditions.push(`jp.state_id=$${values.length - 1} AND jp.district_id=$${values.length}`); }
     else if (role === "ADMIN_STATE" || role === "STATE_ADMIN") { values.push(access.stateId); conditions.push(`jp.state_id=$${values.length}`); }
     else if (role === "ADMIN_REGION" || role === "REGION_ADMIN") conditions.push(regionStatesCondition);
@@ -161,12 +188,12 @@ async function listProfiles(request: FastifyRequest<{ Querystring: { districtId?
     // State / District filters only narrow the list; the role scope above still applies.
     const filterStateId = number(request.query.stateId); if (filterStateId) { values.push(filterStateId); conditions.push(`jp.state_id=$${values.length}`); }
     const filterDistrictId = number(request.query.districtId); if (filterDistrictId) { values.push(filterDistrictId); conditions.push(`jp.district_id=$${values.length}`); }
-    if (request.query.scope === "State" || request.query.scope === "District") { values.push(request.query.scope); conditions.push(`jp.scope=$${values.length}`); }
+    if (request.query.scope === "State" || request.query.scope === "District" || request.query.scope === "Region") { values.push(request.query.scope); conditions.push(`jp.scope=$${values.length}`); }
     const search = request.query.search?.trim(); if (search) { values.push(`%${search}%`); conditions.push(`(jp.full_name ILIKE $${values.length} OR jp.email ILIKE $${values.length} OR jp.mobile ILIKE $${values.length})`); }
     const where = conditions.length ? `WHERE ${conditions.join(" AND ")}` : "";
     const total = await pool.query<{ count: string }>(`SELECT COUNT(*)::text AS count FROM jury_profiles jp ${where}`, values);
     values.push(pageSize, (page - 1) * pageSize);
-    const result = await pool.query<{ categories: string[] | null; created_at: Date; district_name: string | null; email: string; full_name: string; id: string; invitation_accepted: boolean; is_active: boolean; mobile: string; scope: string; state_name: string }>(`SELECT jp.id::text,jp.full_name,jp.email,jp.mobile,jp.scope,jp.invitation_accepted,jp.is_active,jp.created_at,s.name_en AS state_name,d.name_en AS district_name,ARRAY_REMOVE(ARRAY_AGG(cc.name_en),NULL) AS categories FROM jury_profiles jp JOIN states s ON s.id=jp.state_id LEFT JOIN districts d ON d.id=jp.district_id LEFT JOIN jury_profile_categories jpc ON jpc.jury_profile_id=jp.id LEFT JOIN challenge_categories cc ON cc.id=jpc.challenge_category_id ${where} GROUP BY jp.id,s.name_en,d.name_en ORDER BY ${sortBy} ${direction}, jp.id DESC LIMIT $${values.length - 1} OFFSET $${values.length}`, values);
+    const result = await pool.query<{ categories: string[] | null; created_at: Date; district_name: string | null; email: string; full_name: string; id: string; invitation_accepted: boolean; is_active: boolean; mobile: string; scope: string; state_name: string }>(`SELECT jp.id::text,jp.full_name,jp.email,jp.mobile,jp.scope,jp.invitation_accepted,jp.is_active,jp.created_at,COALESCE(s.name_en, 'Eastern Region') AS state_name,d.name_en AS district_name,ARRAY_REMOVE(ARRAY_AGG(cc.name_en),NULL) AS categories FROM jury_profiles jp LEFT JOIN states s ON s.id=jp.state_id LEFT JOIN districts d ON d.id=jp.district_id LEFT JOIN jury_profile_categories jpc ON jpc.jury_profile_id=jp.id LEFT JOIN challenge_categories cc ON cc.id=jpc.challenge_category_id ${where} GROUP BY jp.id,s.name_en,d.name_en ORDER BY ${sortBy} ${direction}, jp.id DESC LIMIT $${values.length - 1} OFFSET $${values.length}`, values);
     const count = Number(total.rows[0]?.count ?? 0);
     // How many applications each jury member has opened and evaluated. This must not break the panel if the tables are not available yet.
     const activity = new Map<number, JuryActivity>();
@@ -212,19 +239,19 @@ async function listProfiles(request: FastifyRequest<{ Querystring: { districtId?
 async function getAdminProfile(request: FastifyRequest<{ Params: { id?: string } }>, reply: FastifyReply) {
     const pool = db(request, reply); if (!pool) return reply; const id = number(request.params.id); if (!id) return sendError(request, reply, { message: "A valid jury profile id is required.", statusCode: 400 });
     const jury = await juryById(pool, id); if (!jury) return sendError(request, reply, { message: "Jury profile was not found.", statusCode: 404 });
-    if (!scopeAllowed((request as AuthenticatedAdminRequest).adminAccess, Number(jury.state_id), jury.district_id ? Number(jury.district_id) : null)) return sendError(request, reply, { message: "Access is not available for this jury profile.", statusCode: 403 });
+    if (!scopeAllowed((request as AuthenticatedAdminRequest).adminAccess, jury.scope, jury.state_id ? Number(jury.state_id) : null, jury.district_id ? Number(jury.district_id) : null)) return sendError(request, reply, { message: "Access is not available for this jury profile.", statusCode: 403 });
     const details = await pool.query<{ address: string | null; avatar_original_file_name: string | null; city: string | null; cv_original_file_name: string | null; designation: string | null; organisation_name: string | null; pin_code: string | null; professional_experience_years: number | null; categories: string[] | null }>(`SELECT jp.address,jp.city,jp.pin_code,jp.organisation_name,jp.designation,jp.professional_experience_years,jp.cv_original_file_name,jp.avatar_original_file_name,ARRAY_REMOVE(ARRAY_AGG(cc.name_en),NULL) AS categories FROM jury_profiles jp LEFT JOIN jury_profile_categories jpc ON jpc.jury_profile_id=jp.id LEFT JOIN challenge_categories cc ON cc.id=jpc.challenge_category_id WHERE jp.id=$1 GROUP BY jp.id`, [id]);
     return sendSuccess(request, reply, { data: { jury: { ...jury, ...(details.rows[0] ?? {}), status: juryStatus(jury) } }, message: "Jury profile fetched." });
 }
 
-const superAdminOnlyFields = ["address", "city", "designation", "email", "fullName", "mobile", "organisationName", "pinCode", "professionalExperienceYears"] as const;
+const superAdminOnlyFields = ["address", "city", "designation", "districtId", "email", "fullName", "mobile", "organisationName", "pinCode", "professionalExperienceYears", "scope", "stateId"] as const;
 
 // SuperAdmin may change every field; Region / State / District admins (within their jurisdiction) only the categories and Active / Inactive status.
 async function updateAdminProfile(request: FastifyRequest<{ Params: { id?: string }; Body: Record<string, unknown> }>, reply: FastifyReply) {
     const pool = db(request, reply); if (!pool) return reply; const id = number(request.params.id); if (!id) return sendError(request, reply, { message: "A valid jury profile id is required.", statusCode: 400 });
     const access = (request as AuthenticatedAdminRequest).adminAccess; const body = request.body ?? {};
     const jury = await juryById(pool, id); if (!jury) return sendError(request, reply, { message: "Jury profile was not found.", statusCode: 404 });
-    if (!scopeAllowed(access, Number(jury.state_id), jury.district_id ? Number(jury.district_id) : null)) return sendError(request, reply, { message: "Access is not available for this jury profile.", statusCode: 403 });
+    if (!scopeAllowed(access, jury.scope, jury.state_id ? Number(jury.state_id) : null, jury.district_id ? Number(jury.district_id) : null)) return sendError(request, reply, { message: "Access is not available for this jury profile.", statusCode: 403 });
     const isSuperAdmin = access.role.trim().toUpperCase().replace(/[\s-]+/g, "_") === "SUPERADMIN";
     if (!isSuperAdmin && superAdminOnlyFields.some((field) => body[field] !== undefined)) return sendError(request, reply, { message: "Only a SuperAdmin can change these jury profile fields.", statusCode: 403 });
     const before = await fullProfileById(pool, id);
@@ -233,13 +260,57 @@ async function updateAdminProfile(request: FastifyRequest<{ Params: { id?: strin
     const set = (column: string, value: unknown) => { values.push(value); sets.push(`${column}=$${values.length}`); };
     const optionalText = (value: unknown) => { const text = String(value ?? "").trim(); return text === "" ? null : text; };
 
+    const locationRequested = body.scope !== undefined || body.stateId !== undefined || body.districtId !== undefined;
+    const nextScope = body.scope === undefined ? jury.scope : body.scope;
+    if (locationRequested) {
+        if (nextScope !== "Region" && nextScope !== "State" && nextScope !== "District") {
+            return sendError(request, reply, { message: "Jury level must be Region, State or District.", statusCode: 400 });
+        }
+        const nextStateId = nextScope === "Region"
+            ? null
+            : body.stateId !== undefined ? number(body.stateId) : number(jury.state_id);
+        const nextDistrictId = nextScope === "District"
+            ? body.districtId !== undefined ? number(body.districtId) : jury.scope === "District" ? number(jury.district_id) : null
+            : null;
+        if ((nextScope === "Region" && body.stateId !== undefined && body.stateId !== null && body.stateId !== "") ||
+            (nextScope !== "District" && body.districtId !== undefined && body.districtId !== null && body.districtId !== "") ||
+            (nextScope !== "Region" && !nextStateId) || (nextScope === "District" && !nextDistrictId)) {
+            return sendError(request, reply, { message: "Select a valid state and district for the jury level.", statusCode: 400 });
+        }
+        if (nextScope !== "Region") {
+            const location = await pool.query<{ valid: boolean }>(
+                `SELECT EXISTS(SELECT 1 FROM states s LEFT JOIN districts d ON d.id=$2 WHERE s.id=$1 AND ($2::bigint IS NULL OR d.state_id=s.id)) AS valid`,
+                [nextStateId, nextDistrictId],
+            );
+            if (!location.rows[0]?.valid) return sendError(request, reply, { message: "The selected district does not belong to the selected state.", statusCode: 400 });
+        }
+        if (nextScope !== jury.scope || nextStateId !== number(jury.state_id) || nextDistrictId !== number(jury.district_id)) {
+            const activeEvaluation = await pool.query<{ exists: boolean }>(
+                `SELECT EXISTS(SELECT 1 FROM jury_evaluations WHERE jury_profile_id=$1 AND status='in_progress') AS exists`,
+                [id],
+            );
+            if (activeEvaluation.rows[0]?.exists) return sendError(request, reply, { message: "Finish or reset the jury's in-progress evaluation before changing the jury level.", statusCode: 409 });
+        }
+        if (nextScope !== jury.scope) set("scope", nextScope);
+        if (nextStateId !== number(jury.state_id)) set("state_id", nextStateId);
+        if (nextDistrictId !== number(jury.district_id)) set("district_id", nextDistrictId);
+    }
+
     let categoryIds: number[] | null = null;
     if (body.categoryIds !== undefined) {
-        const maxCategories = await maxChallengeCategories(pool);
+        const districtCategoryLimit = nextScope === "District" ? await maxChallengeCategories(pool) : null;
         categoryIds = Array.isArray(body.categoryIds) ? [...new Set(body.categoryIds.map(number).filter((value): value is number => Boolean(value)))] : [];
-        if (categoryIds.length < 1 || categoryIds.length > maxCategories || (Array.isArray(body.categoryIds) && categoryIds.length !== new Set(body.categoryIds.map(Number)).size)) return sendError(request, reply, { message: `Select one to ${maxCategories} valid challenge categories.`, statusCode: 400 });
+        const categoryError = districtCategoryLimit === null
+            ? "Select at least one valid challenge category."
+            : `Select one to ${districtCategoryLimit} valid challenge categories.`;
+        if (categoryIds.length < 1 || (districtCategoryLimit !== null && categoryIds.length > districtCategoryLimit) || (Array.isArray(body.categoryIds) && categoryIds.length !== new Set(body.categoryIds.map(Number)).size)) return sendError(request, reply, { message: categoryError, statusCode: 400 });
         const found = await pool.query<{ count: string }>(`SELECT COUNT(*)::text AS count FROM challenge_categories WHERE id=ANY($1::bigint[])`, [categoryIds]);
-        if (Number(found.rows[0]?.count) !== categoryIds.length) return sendError(request, reply, { message: `Select one to ${maxCategories} valid challenge categories.`, statusCode: 400 });
+        if (Number(found.rows[0]?.count) !== categoryIds.length) return sendError(request, reply, { message: categoryError, statusCode: 400 });
+    } else if (locationRequested && nextScope === "District") {
+        const districtCategoryLimit = await maxChallengeCategories(pool);
+        const assigned = await pool.query<{ count: string }>(`SELECT COUNT(*)::text AS count FROM jury_profile_categories WHERE jury_profile_id=$1`, [id]);
+        const count = Number(assigned.rows[0]?.count ?? 0);
+        if (count < 1 || count > districtCategoryLimit) return sendError(request, reply, { message: `Select one to ${districtCategoryLimit} valid challenge categories before assigning District level.`, statusCode: 400 });
     }
     if (body.isActive !== undefined) {
         if (typeof body.isActive !== "boolean") return sendError(request, reply, { message: "isActive must be true or false.", statusCode: 400 });
@@ -275,7 +346,7 @@ async function updateAdminProfile(request: FastifyRequest<{ Params: { id?: strin
 async function resendInvitation(request: FastifyRequest<{ Params: { id?: string }; Body: { language?: string } }>, reply: FastifyReply) {
     const pool = db(request, reply); if (!pool) return reply; const id = number(request.params.id); if (!id) return sendError(request, reply, { message: "A valid jury profile id is required.", statusCode: 400 });
     const jury = await juryById(pool, id); if (!jury) return sendError(request, reply, { message: "Jury profile was not found.", statusCode: 404 });
-    if (!scopeAllowed((request as AuthenticatedAdminRequest).adminAccess, Number(jury.state_id), jury.district_id ? Number(jury.district_id) : null)) return sendError(request, reply, { message: "Access is not available for this jury profile.", statusCode: 403 });
+    if (!scopeAllowed((request as AuthenticatedAdminRequest).adminAccess, jury.scope, jury.state_id ? Number(jury.state_id) : null, jury.district_id ? Number(jury.district_id) : null)) return sendError(request, reply, { message: "Access is not available for this jury profile.", statusCode: 403 });
     if (jury.invitation_accepted) return sendError(request, reply, { message: "This jury has already accepted the invitation.", statusCode: 400 });
     const token = randomBytes(32).toString("hex"); await pool.query(`UPDATE jury_verification_tokens SET consumed_at=NOW() WHERE jury_profile_id=$1 AND consumed_at IS NULL`, [id]); await pool.query(`INSERT INTO jury_verification_tokens (jury_profile_id,token_hash,expires_at) VALUES ($1,$2,NOW()+INTERVAL '7 days')`, [id, hash(token)]);
     const delivery = await sendInvitation({ email: jury.email, name: jury.full_name, token, language: language(request.body?.language) });
@@ -314,7 +385,7 @@ async function verifyInvitation(request: FastifyRequest<{ Body: { token?: string
 
 async function requestLogin(request: FastifyRequest<{ Body: { email?: string; language?: string } }>, reply: FastifyReply) {
     const pool = db(request, reply); if (!pool) return reply; const email = String(request.body?.email ?? "").trim().toLowerCase(); if (!emailPattern.test(email)) return sendError(request, reply, { message: "Enter a valid email address.", statusCode: 400 });
-    const found = await pool.query<JuryRow>(`SELECT jp.id::text,jp.full_name,jp.email,jp.mobile,jp.scope,jp.state_id::text,jp.district_id::text,jp.invitation_accepted,jp.is_active,jp.profile_completed_at,s.name_en AS state_name,d.name_en AS district_name FROM jury_profiles jp JOIN states s ON s.id=jp.state_id LEFT JOIN districts d ON d.id=jp.district_id WHERE jp.email=$1 AND jp.is_active=TRUE`, [email]); const jury = found.rows[0];
+    const found = await pool.query<JuryRow>(`SELECT jp.id::text,jp.full_name,jp.email,jp.mobile,jp.scope,jp.state_id::text,jp.district_id::text,jp.invitation_accepted,jp.is_active,jp.profile_completed_at,COALESCE(s.name_en, 'Eastern Region') AS state_name,d.name_en AS district_name FROM jury_profiles jp LEFT JOIN states s ON s.id=jp.state_id LEFT JOIN districts d ON d.id=jp.district_id WHERE jp.email=$1 AND jp.is_active=TRUE`, [email]); const jury = found.rows[0];
     if (!jury) return sendError(request, reply, { message: "This email is not registered as an active jury profile, the invitation has not yet been accepted, or the profile has been deactivated.", statusCode: 400 });
     const code = String(randomInt(100000, 1000000)); await pool.query(`UPDATE jury_login_tokens SET consumed_at=NOW() WHERE jury_profile_id=$1 AND consumed_at IS NULL`, [jury.id]); await pool.query(`INSERT INTO jury_login_tokens (jury_profile_id,code_hash,expires_at) VALUES ($1,$2,NOW()+INTERVAL '10 minutes')`, [jury.id, hash(code)]);
     const delivery = await emailService.sendJuryLoginVerificationEmail({ juryEmail: jury.email, juryName: jury.full_name, code, language: language(request.body?.language) });
@@ -323,13 +394,13 @@ async function requestLogin(request: FastifyRequest<{ Body: { email?: string; la
 
 async function verifyLogin(request: FastifyRequest<{ Body: { code?: string; email?: string } }>, reply: FastifyReply) {
     const pool = db(request, reply); if (!pool) return reply; const email = String(request.body?.email ?? "").trim().toLowerCase(); const code = String(request.body?.code ?? "").replace(/\D/g, ""); if (!emailPattern.test(email) || !/^\d{6}$/.test(code)) return sendError(request, reply, { message: "Enter a valid email address and six-digit code.", statusCode: 400 });
-    const result = await pool.query<JuryRow>(`SELECT jp.id::text,jp.full_name,jp.email,jp.mobile,jp.scope,jp.state_id::text,jp.district_id::text,jp.invitation_accepted,jp.is_active,jp.profile_completed_at,s.name_en AS state_name,d.name_en AS district_name FROM jury_login_tokens t JOIN jury_profiles jp ON jp.id=t.jury_profile_id JOIN states s ON s.id=jp.state_id LEFT JOIN districts d ON d.id=jp.district_id WHERE jp.email=$1 AND t.code_hash=$2 AND t.consumed_at IS NULL AND t.expires_at>NOW() AND jp.is_active=TRUE FOR UPDATE OF t`, [email, hash(code)]); const jury = result.rows[0]; if (!jury) return sendError(request, reply, { message: "The verification code is invalid or has expired.", statusCode: 400 });
+    const result = await pool.query<JuryRow>(`SELECT jp.id::text,jp.full_name,jp.email,jp.mobile,jp.scope,jp.state_id::text,jp.district_id::text,jp.invitation_accepted,jp.is_active,jp.profile_completed_at,COALESCE(s.name_en, 'Eastern Region') AS state_name,d.name_en AS district_name FROM jury_login_tokens t JOIN jury_profiles jp ON jp.id=t.jury_profile_id LEFT JOIN states s ON s.id=jp.state_id LEFT JOIN districts d ON d.id=jp.district_id WHERE jp.email=$1 AND t.code_hash=$2 AND t.consumed_at IS NULL AND t.expires_at>NOW() AND jp.is_active=TRUE FOR UPDATE OF t`, [email, hash(code)]); const jury = result.rows[0]; if (!jury) return sendError(request, reply, { message: "The verification code is invalid or has expired.", statusCode: 400 });
     await pool.query(`UPDATE jury_login_tokens SET consumed_at=NOW() WHERE jury_profile_id=$1 AND consumed_at IS NULL`, [jury.id]); return sendSuccess(request, reply, { data: { jury, session: { token: createJuryJwt({ sub: jury.id, email: jury.email, name: jury.full_name }) } }, message: "Signed in." });
 }
 
 type JuryProfileRow = JuryRow & { address: string | null; avatar_original_file_name: string | null; categories: string[] | null; city: string | null; cv_original_file_name: string | null; designation: string | null; email_verified_at: Date | null; organisation_name: string | null; pin_code: string | null; professional_experience_years: number | null };
 async function fullProfileById(pool: Pool, id: number) {
-    const result = await pool.query<JuryProfileRow>(`SELECT jp.id::text, jp.full_name, jp.email, jp.mobile, jp.scope, jp.state_id::text, jp.district_id::text, jp.invitation_accepted, jp.is_active, jp.profile_completed_at, jp.email_verified_at, jp.address, jp.city, jp.pin_code, jp.organisation_name, jp.designation, jp.professional_experience_years, jp.cv_original_file_name, jp.avatar_original_file_name, s.name_en AS state_name, d.name_en AS district_name, ARRAY_REMOVE(ARRAY_AGG(cc.name_en ORDER BY cc.sort_order, cc.name_en), NULL) AS categories FROM jury_profiles jp JOIN states s ON s.id=jp.state_id LEFT JOIN districts d ON d.id=jp.district_id LEFT JOIN jury_profile_categories jpc ON jpc.jury_profile_id=jp.id LEFT JOIN challenge_categories cc ON cc.id=jpc.challenge_category_id WHERE jp.id=$1 GROUP BY jp.id, s.name_en, d.name_en`, [id]);
+    const result = await pool.query<JuryProfileRow>(`SELECT jp.id::text, jp.full_name, jp.email, jp.mobile, jp.scope, jp.state_id::text, jp.district_id::text, jp.invitation_accepted, jp.is_active, jp.profile_completed_at, jp.email_verified_at, jp.address, jp.city, jp.pin_code, jp.organisation_name, jp.designation, jp.professional_experience_years, jp.cv_original_file_name, jp.avatar_original_file_name, COALESCE(s.name_en, 'Eastern Region') AS state_name, d.name_en AS district_name, ARRAY_REMOVE(ARRAY_AGG(cc.name_en ORDER BY cc.sort_order, cc.name_en), NULL) AS categories FROM jury_profiles jp LEFT JOIN states s ON s.id=jp.state_id LEFT JOIN districts d ON d.id=jp.district_id LEFT JOIN jury_profile_categories jpc ON jpc.jury_profile_id=jp.id LEFT JOIN challenge_categories cc ON cc.id=jpc.challenge_category_id WHERE jp.id=$1 GROUP BY jp.id, s.name_en, d.name_en`, [id]);
     return result.rows[0] ?? null;
 }
 async function getProfile(request: FastifyRequest, reply: FastifyReply) { const pool = db(request, reply); if (!pool) return reply; const jury = await fullProfileById(pool, Number((request as AuthenticatedJuryRequest).jury.sub)); if (!jury) return sendError(request, reply, { message: "Jury profile was not found.", statusCode: 404 }); return sendSuccess(request, reply, { data: { jury }, message: "Jury profile fetched." }); }

@@ -508,7 +508,7 @@ function JuryProfileCompletionForm({
     const [saved, setSaved] = useState(false);
     const [error, setError] = useState("");
     const [isSubmitting, setIsSubmitting] = useState(false);
-    const [scope, setScope] = useState<"State" | "District">("State");
+    const [scope, setScope] = useState<"Region" | "State" | "District">("State");
     const [stateName, setStateName] = useState("");
     const [districtName, setDistrictName] = useState("");
     const [isLoadingProfile, setIsLoadingProfile] = useState(true);
@@ -540,7 +540,7 @@ function JuryProfileCompletionForm({
             .get<{
                 jury: {
                     district_name?: string | null;
-                    scope?: "State" | "District";
+                    scope?: "Region" | "State" | "District";
                     state_name?: string;
                 };
             }>(endpoints.jury.profile, {
@@ -549,7 +549,7 @@ function JuryProfileCompletionForm({
             .then((result) => {
                 if (!mounted) return;
                 setScope(
-                    result.jury.scope === "District" ? "District" : "State",
+                    result.jury.scope === "Region" ? "Region" : result.jury.scope === "District" ? "District" : "State",
                 );
                 setStateName(result.jury.state_name ?? "");
                 setDistrictName(result.jury.district_name ?? "");
@@ -735,7 +735,7 @@ function JuryProfileCompletionForm({
                                     value={form.city}
                                 />
                             </Field>
-                            <Field label="State">
+                            <Field label={scope === "Region" ? "Region" : "State"}>
                                 <input
                                     className={`${inputClass} bg-slate-100`}
                                     disabled
@@ -934,7 +934,7 @@ type JuryProfileDetails = {
     pin_code?: string | null;
     professional_experience_years?: number | null;
     profile_completed_at?: string | null;
-    scope?: "State" | "District";
+    scope?: "Region" | "State" | "District";
     state_name?: string;
 };
 
@@ -1089,7 +1089,7 @@ function JuryProfileView({
                     <p className="mt-1 text-sm font-semibold text-slate-500">
                         {profile.scope === "District"
                             ? "District level jury"
-                            : "State level jury"}
+                            : profile.scope === "Region" ? "Region level jury" : "State level jury"}
                     </p>
                 </div>
                 <span className="inline-flex items-center gap-2 rounded-full bg-emerald-50 px-3 py-1.5 text-sm font-bold text-emerald-700">
@@ -1121,7 +1121,7 @@ function JuryProfileView({
                     value={profileValue(profile.city)}
                 />
                 <ProfileDetail
-                    label="State"
+                    label={profile.scope === "Region" ? "Region" : "State"}
                     value={profileValue(profile.state_name)}
                 />
                 {profile.scope === "District" && (

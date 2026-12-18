@@ -8,7 +8,7 @@ import { AdminJuryProfileEdit } from "@/components/admin/pages/admin-jury-profil
 import { apiClient } from "@/lib/api-client";
 import { endpoints } from "@/lib/endpoints";
 
-type Jury = { address?: string | null; categories?: string[]; city?: string | null; cv_original_file_name?: string | null; designation?: string | null; district_name?: string | null; email: string; full_name: string; mobile: string; organisation_name?: string | null; pin_code?: string | null; professional_experience_years?: number | null; scope: string; state_name: string; status: string };
+type Jury = { address?: string | null; categories?: string[]; city?: string | null; cv_original_file_name?: string | null; designation?: string | null; district_id?: number | string | null; district_name?: string | null; email: string; full_name: string; mobile: string; organisation_name?: string | null; pin_code?: string | null; professional_experience_years?: number | null; scope: "Region" | "State" | "District"; state_id?: number | string | null; state_name: string; status: string };
 
 export function AdminJuryProfilePage({ juryId }: { juryId: string }) {
   const [jury, setJury] = useState<Jury | null>(null); const [error, setError] = useState("");

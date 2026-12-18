@@ -7,7 +7,8 @@ import {
 } from "../admin/admin.controller.js";
 import { sendError, sendSuccess } from "../common/api-response.js";
 import type { AuthenticatedJuryRequest } from "./jury-auth.js";
-import { JURY_SCOPE_SQL, loadJuryScope, type Pool } from "./jury.dashboard.js";
+import { juryApplicationDetailScopeSql, juryApplicationScopeSql, loadJuryScope, type Pool } from "./jury.dashboard.js";
+import { regionStates } from "../conclave/conclave-region-result.service.js";
 import {
     LOCKED_MESSAGE,
     autoSubmitExpiredEvaluations,
@@ -27,6 +28,7 @@ type ApplicationRow = {
     challenge_category_name: string | null;
     district_name: string | null;
     evaluation_status: "available" | "evaluated" | "locked" | "on_evaluation";
+    participant_category_name: string | null;
     recommendation: string | null;
     total_score: number | null;
     id: string;
@@ -73,6 +75,10 @@ async function getJuryApplications(
 
     const access = await getJuryAccess(pg, loaded);
     const juryId = Number((request as unknown as AuthenticatedJuryRequest).jury.sub);
+    const scopeSql = juryApplicationScopeSql(loaded.jury.scope);
+    const scopeValues = loaded.jury.scope === "Region"
+        ? [regionStates, loaded.values[2]]
+        : loaded.values;
 
     const page = Math.max(1, Math.floor(Number(request.query.page) || 1));
     const pageSize = Math.min(
@@ -81,24 +87,26 @@ async function getJuryApplications(
     );
     const direction = request.query.sortDirection === "asc" ? "ASC" : "DESC";
     const requestedSort = SORT_COLUMNS[request.query.sortBy ?? ""];
-    // $4 is used by the evaluation join below; search comes after it.
-    const values = [...loaded.values, access.level];
+    // The evaluation level follows the scope parameters; search comes after it.
+    const values = [...scopeValues, access.level];
+    const evaluationLevelParameter = `$${values.length}`;
     let searchSql = "";
     const search = request.query.search?.trim();
 
     if (search) {
         values.push(`%${search.toLowerCase()}%`);
-        searchSql = `AND LOWER(CONCAT_WS(' ', pa.application_number, cc.name_en, s.name_en, d.name_en)) LIKE $${values.length}`;
+        searchSql = `AND LOWER(CONCAT_WS(' ', pa.application_number, cc.name_en, pc.name_en, s.name_en, d.name_en)) LIKE $${values.length}`;
     }
 
     const fromSql = `
         FROM public.participant_applications pa
         LEFT JOIN public.challenge_categories cc ON cc.id = pa.challenge_category_id
+        LEFT JOIN public.participant_categories pc ON pc.id = pa.participant_category_id
         LEFT JOIN public.states s ON s.id = pa.state_id
         LEFT JOIN public.districts d ON d.id = pa.district_id
         LEFT JOIN public.jury_evaluations ev
-            ON ev.application_id = pa.id AND ev.level = $4
-        WHERE ${JURY_SCOPE_SQL}
+            ON ev.application_id = pa.id AND ev.level = ${evaluationLevelParameter}
+        WHERE ${scopeSql}
         ${searchSql}
     `;
 
@@ -126,7 +134,8 @@ async function getJuryApplications(
 
     const rows = await pg.query<ApplicationRow>(
         `SELECT pa.id::text, pa.application_number, pa.status, pa.submitted_at,
-                cc.name_en AS challenge_category_name, d.name_en AS district_name, s.name_en AS state_name,
+                cc.name_en AS challenge_category_name, pc.name_en AS participant_category_name,
+                d.name_en AS district_name, s.name_en AS state_name,
                 ${statusSql} AS evaluation_status,
                 CASE WHEN ${statusSql} = 'evaluated' THEN ev.total_score END AS total_score,
                 CASE WHEN ${statusSql} = 'evaluated' THEN ev.recommendation END AS recommendation
@@ -149,9 +158,11 @@ async function getJuryApplications(
 
     return sendSuccess(request, reply, {
         data: {
+            juryScope: loaded.jury.scope,
             applications: rows.rows.map((row) => ({
                 applicationNumber: row.application_number,
                 challengeCategory: row.challenge_category_name,
+                participantCategory: row.participant_category_name,
                 district: row.district_name,
                 evaluationStatus: row.evaluation_status,
                 recommendation: row.recommendation,
@@ -219,14 +230,33 @@ export function maskText(value: unknown) {
         .join("");
 }
 
+export function maskPersonName(value: unknown) {
+    if (typeof value !== "string" || value.trim() === "") return null;
+
+    return Array.from(value).map((character, index, characters) => {
+        if (!/[\p{L}\p{N}]/u.test(character)) return character;
+        const previous = characters[index - 1];
+        return previous === undefined || !/[\p{L}\p{N}]/u.test(previous)
+            ? character
+            : "*";
+    }).join("");
+}
+
 // Jury members review the proposal itself, so applicant and team contact
-// details (email, mobile) are deliberately left out, and the address and
-// institute fields are masked before they leave the API.
+// details (email, mobile) are deliberately left out. Names, addresses and
+// institute fields are masked before they reach the detail view or PDF.
 async function loadJuryApplication(
     pg: Pool,
     scopeValues: unknown[],
+    scope: "District" | "State" | "Region",
+    juryId: number,
     applicationId: number,
 ) {
+    const scopeSql = juryApplicationDetailScopeSql(scope);
+    const selectedScopeValues = scope === "Region"
+        ? [regionStates, scopeValues[2]]
+        : scopeValues;
+    const applicationIdParameter = `$${selectedScopeValues.length + 1}`;
     const result = await pg.query<{ application: Record<string, unknown> }>(
         `SELECT jsonb_build_object(
             'id', pa.id,
@@ -318,17 +348,23 @@ async function loadJuryApplication(
         LEFT JOIN public.participant_categories pc ON pc.id = pa.participant_category_id
         LEFT JOIN public.institute_types it ON it.id = pa.institute_type_id
         LEFT JOIN public.challenge_categories cc ON cc.id = pa.challenge_category_id
-        WHERE ${JURY_SCOPE_SQL} AND pa.id = $4
+        WHERE ${scopeSql} AND pa.id = ${applicationIdParameter}
         LIMIT 1`,
-        [...scopeValues, applicationId],
+        [...selectedScopeValues, applicationId, ...(scope === "State" ? [juryId] : [])],
     );
 
     const application = result.rows[0]?.application;
     if (!application) return null;
 
     const profile = (application.profile ?? {}) as Record<string, unknown>;
+    const participant = (application.participant ?? {}) as Record<string, unknown>;
+    const teamMembers = (application.teamMembers ?? []) as Array<Record<string, unknown>>;
     const masked: Record<string, unknown> = {
         ...application,
+        participant: {
+            ...participant,
+            fullName: maskPersonName(participant.fullName),
+        },
         profile: {
             ...profile,
             address: maskText(profile.address),
@@ -337,6 +373,10 @@ async function loadJuryApplication(
                 profile.lastAttendedEducationalInstitute,
             ),
         },
+        teamMembers: teamMembers.map((member) => ({
+            ...member,
+            fullName: maskPersonName(member.fullName),
+        })),
     };
     return masked;
 }
@@ -371,7 +411,7 @@ async function resolveJuryApplication(
     const access = loaded ? await getJuryAccess(pg, loaded) : null;
 
     const application = loaded
-        ? await loadJuryApplication(pg, loaded.values, applicationId)
+        ? await loadJuryApplication(pg, loaded.values, loaded.jury.scope, juryId, applicationId)
         : null;
 
     if (!loaded || !access || !application) {
@@ -388,7 +428,7 @@ async function resolveJuryApplication(
         return null;
     }
 
-    return { application, applicationId, isSubmissionClosed: access.isSubmissionClosed || !access.isOpen, juryId, pg, scopeValues: loaded.values };
+    return { application, applicationId, isSubmissionClosed: access.isSubmissionClosed || !access.isOpen, juryId, juryScope: loaded.jury.scope, pg, scopeValues: loaded.values };
 }
 
 async function getJuryApplication(
@@ -417,6 +457,7 @@ async function getJuryApplication(
     return sendSuccess(request, reply, {
         data: {
             application: resolved.application,
+            juryScope: resolved.juryScope,
             // Once this jury level's final submission date has passed, only an
             // existing evaluation can be viewed.
             submission: { hasEvaluation: evaluation.rows.length > 0, isClosed: resolved.isSubmissionClosed },
